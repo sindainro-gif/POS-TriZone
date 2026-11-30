@@ -756,10 +756,10 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     return `PSN-${d}-${String(seq).padStart(4, '0')}`;
   }
 
-  function orderCash(order_no, kind, amount, at) {
+  function orderCash(order_no, kind, amount, at, by = '') {
     const s = getShift();
-    db.run('INSERT INTO order_cash(shift_uid, order_no, kind, amount, created_at) VALUES(?, ?, ?, ?, ?)',
-      [s ? (s.shift_uid || ensureShiftUid()) : '', order_no, kind, amount, at]);
+    db.run('INSERT INTO order_cash(shift_uid, order_no, kind, amount, created_at, created_by) VALUES(?, ?, ?, ?, ?, ?)',
+      [s ? (s.shift_uid || ensureShiftUid()) : '', order_no, kind, amount, at, String(by || '')]);
   }
 
   function getOrder({ order_no } = {}) {
@@ -767,6 +767,8 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     if (!o) return null;
     o.items = db.all('SELECT sku, name, qty, unit_price, line_total FROM customer_order_items WHERE order_id = ? ORDER BY id', [o.id]);
     o.remaining = o.total - o.deposit;
+    // Riwayat uang deposit (deposit awal + tambah deposit), terlama dulu
+    o.deposits = db.all("SELECT amount, created_at, COALESCE(created_by, '') AS created_by FROM order_cash WHERE order_no = ? AND kind = 'deposit' ORDER BY id", [o.order_no]);
     return o;
   }
 
@@ -829,7 +831,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
         db.run('INSERT INTO customer_order_items(order_id, sku, name, qty, unit_price, line_total) VALUES(?, ?, ?, ?, ?, ?)',
           [id, l.sku, l.name, l.qty, l.unit_price, l.line_total]);
       }
-      if (dep > 0) orderCash(order_no, 'deposit', dep, now);
+      if (dep > 0) orderCash(order_no, 'deposit', dep, now, by);
       return getOrder({ order_no });
     });
   }
@@ -868,6 +870,26 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
         order: getOrder({ order_no: o.order_no }),
       };
     });
+  }
+
+  // Tambah deposit pesanan yang belum diambil: uang masuk laci shift ini (bukan omset), total deposit bertambah,
+  // sisa bayar berkurang. Tidak boleh melebihi sisa bayar (lunas = boleh).
+  function addOrderDeposit({ order_no, amount, by } = {}) {
+    const shift = getShift();
+    if (!shift) fail('Shift belum dibuka. Buka shift terlebih dahulu.');
+    const o = getOrder({ order_no });
+    if (!o) fail('Pesanan tidak ditemukan.');
+    if (o.status !== 'baru') fail(o.status === 'diambil' ? 'Pesanan ini sudah diambil.' : 'Pesanan ini sudah dibatalkan.');
+    if (o.remaining <= 0) fail('Pesanan ini sudah lunas, tidak ada sisa bayar.');
+    const add = toInt(amount, 'Tambah deposit', { min: 1 });
+    if (add > o.remaining) fail(`Tambah deposit melebihi sisa bayar (Rp ${o.remaining.toLocaleString('id-ID')}).`);
+    const who = toStr(by, 'Kasir', { max: 80 }) || shift.cashier_name;
+    db.tx(() => {
+      const now = localNow();
+      db.run('UPDATE customer_orders SET deposit = deposit + ? WHERE id = ? AND status = ?', [add, o.id, 'baru']);
+      orderCash(o.order_no, 'deposit', add, now, who);
+    });
+    return { ...getOrder({ order_no: o.order_no }), added: add };
   }
 
   // Batal pesanan (PIN Admin / PIN Pembatalan): deposit dikembalikan (keluar dari laci shift ini) atau hangus
@@ -2193,7 +2215,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     getProduct, listProducts, categories, findByCode, searchProducts, saveProduct, deleteProduct, importRows,
     stockSnapshot, lowStock,
     getShift, openShift, checkout, shiftSummary, receiptDetail, receiptForReprint, voidReceipt, checkApprover, voidPinInfo, setVoidPin, clearVoidPin, saveVoidHolder, deleteVoidHolder, shiftSalesRows,
-    createOrder, getOrder, listOrders, ordersDue, completeOrder, cancelOrder,
+    createOrder, getOrder, listOrders, ordersDue, completeOrder, cancelOrder, addOrderDeposit,
     archiveShift, pruneShiftHistory, listShiftHistory,
     importOfflineSale, offlineChecks, markOfflineChecked,
     createTransfer, listTransfers, createTransferDoc, createReturnDoc, returnSuppliers, listReturnShorts, markReturnShipped, listTransferDocs, getTransferDoc, cancelTransferDoc,

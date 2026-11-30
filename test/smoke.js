@@ -151,7 +151,7 @@ app.on('browser-window-created', (_e, win) => {
       await wait(600);
       // Dropdown saran: salah ketik "minral" tetap menemukan Air Mineral
       await run(`(() => { const i = document.querySelector('#scanInput'); i.focus(); i.value = 'minral'; i.dispatchEvent(new Event('input')); })()`);
-      await wait(700);
+      await wait(1500); // debounce 150 ms + pencarian (bisa lambat saat komputer sibuk)
       const suggest = await run(`[...document.querySelectorAll('.picker-list:not(.hidden) .picker-item .pname')].map((e) => e.textContent).join(' | ')`);
       console.log('saran untuk "minral":', suggest);
       await shot('02a-dropdown-mirip');
@@ -1327,7 +1327,31 @@ app.on('browser-window-created', (_e, win) => {
           if (!/Cetak Ulang Bukti Pesanan/.test(listBk.title) || !listBk.pin || fs.existsSync(path.join(out, `${ord2.order_no}.pdf`))) throw new Error(`Cetak Ulang Bukti di daftar Pesanan tidak meminta PIN (${listBk.title})`);
           await run(`document.querySelector('#modalRoot .modal-foot .btn.ghost').click()`);
           await wait(300);
-          // Batalkan pesanan kedua: PIN kasir ditolak; PIN Pembatalan menyetujui; deposit dikembalikan dari laci
+          // Tambah deposit (barang belum diambil): tombol + Deposit → Rp 5.000 → deposit 15.000, sisa 6.000, bukti tercetak, laci terbuka
+          const laciDep = fs.readdirSync(out).filter((f) => /^Laci_/.test(f)).length;
+          await run(`document.querySelector('#orBody tr[data-no="${ord2.order_no}"] [data-act=deposit]').click()`);
+          await wait(800);
+          const adForm = await run(`({ title: (document.querySelector('#modalRoot .modal-head') || {}).innerText || '', focus: document.activeElement.id,
+            quick: [...document.querySelectorAll('#adQuick [data-v]')].map((b) => b.textContent).join(',') })`);
+          await run(`(() => { const a = document.querySelector('#adAmt'); a.value = '20000'; a.dispatchEvent(new Event('input')); a.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+          await wait(500);
+          const adOver = { open: await run(`!!document.querySelector('#adAmt')`), deposit: svc.getOrder({ order_no: ord2.order_no }).deposit };
+          await run(`(() => { const a = document.querySelector('#adAmt'); a.value = '5000'; a.dispatchEvent(new Event('input')); a.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+          await wait(1500);
+          const adDone = svc.getOrder({ order_no: ord2.order_no });
+          const adPdf = fs.readdirSync(out).find((f) => f.startsWith(`${ord2.order_no}_Tambah_Deposit_`));
+          const adRow = await run(`document.querySelector('#orBody tr[data-no="${ord2.order_no}"]').innerText.replace(/\\s+/g, ' ')`);
+          console.log('tambah deposit:', JSON.stringify({ adForm, adOver, deposit: adDone.deposit, remaining: adDone.remaining, adPdf, adRow }));
+          if (!/Tambah Deposit/.test(adForm.title) || adForm.focus !== 'adAmt' || !/Lunas/.test(adForm.quick) || !adOver.open || adOver.deposit !== 10000
+            || adDone.deposit !== 15000 || adDone.remaining !== 6000 || adDone.deposits.length !== 2 || !adPdf
+            || fs.readdirSync(out).filter((f) => /^Laci_/.test(f)).length !== laciDep + 1 || !/Rp 15\.000/.test(adRow) || !/Rp 6\.000/.test(adRow)) {
+            throw new Error('tambah deposit pesanan tidak sesuai');
+          }
+          const adPdfText = await pdfText(path.join(out, adPdf));
+          // Angka di PDF nota tidak terbaca pdf2json (font nota); angka sudah diuji di test/orders.test.js
+          if (!/TAMBAH DEPOSIT/.test(adPdfText) || !/Deposit lalu/.test(adPdfText) || !/Total deposit/.test(adPdfText)) throw new Error(`bukti tambah deposit tidak sesuai: ${adPdfText.slice(0, 200)}`);
+          await shot('13d3-tambah-deposit');
+          // Batalkan pesanan kedua: PIN kasir ditolak; PIN Pembatalan menyetujui; deposit (awal + tambahan) dikembalikan dari laci
           await run(`document.querySelector('#orBody tr[data-no="${ord2.order_no}"] [data-act=detail]').click()`);
           await wait(800);
           await run(`[...document.querySelectorAll('#modalRoot .modal-foot .btn')].find((b) => b.textContent === 'Batalkan Pesanan').click()`);
@@ -1342,7 +1366,7 @@ app.on('browser-window-created', (_e, win) => {
           const c2 = svc.getOrder({ order_no: ord2.order_no });
           const oSum = svc.shiftSummary().orders;
           console.log('batal pesanan:', JSON.stringify([c2.status, c2.cancel_deposit, c2.cancel_approved_by]), 'uang pesanan shift:', JSON.stringify(oSum));
-          if (c2.status !== 'batal' || c2.cancel_deposit !== 'kembali' || oSum.deposit_in !== 28000 || oSum.deposit_used !== 18000 || oSum.refunded !== 10000) {
+          if (c2.status !== 'batal' || c2.cancel_deposit !== 'kembali' || oSum.deposit_in !== 33000 || oSum.deposit_used !== 18000 || oSum.refunded !== 15000) {
             throw new Error('pembatalan pesanan tidak sesuai');
           }
           // Tab daftar pesanan: Dibatalkan / Sudah diambil / Semua / Belum diambil

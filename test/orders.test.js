@@ -219,5 +219,47 @@ function ymd(offset = 0) {
     assert.doesNotMatch(none, /Deposit|di laci/);
   });
 
+  await t('tambah deposit (barang belum diambil): deposit bertambah, sisa berkurang, masuk laci shift, riwayat, bukti', () => {
+    const d0 = svc.shiftSummary().orders.deposit_in;
+    const st0 = stock('C-3');
+    const o = svc.createOrder(base({ items: [{ sku: 'C-3', qty: 5 }], customer_name: 'Bu Tambah', deposit: 10000 })); // total 100.000
+    const r = svc.addOrderDeposit({ order_no: o.order_no, amount: 30000, by: 'Rina' });
+    assert.deepStrictEqual([r.added, r.deposit, r.remaining, r.status], [30000, 40000, 60000, 'baru']);
+    assert.deepStrictEqual(svc.getOrder({ order_no: o.order_no }).deposits.map((x) => [x.amount, x.created_by]), [[10000, 'Rina'], [30000, 'Rina']]);
+    assert.strictEqual(svc.shiftSummary().orders.deposit_in, d0 + 40000);
+    assert.deepStrictEqual(stock('C-3'), st0); // stok tidak berubah (belum diambil)
+    // Validasi
+    throwsMsg(() => svc.addOrderDeposit({ order_no: o.order_no, amount: 0 }), /Tambah deposit/);
+    throwsMsg(() => svc.addOrderDeposit({ order_no: o.order_no, amount: 60001 }), /melebihi sisa bayar \(Rp 60\.000\)/);
+    throwsMsg(() => svc.addOrderDeposit({ order_no: 'PSN-TIDAK-ADA', amount: 1000 }), /tidak ditemukan/);
+    // Lunas lewat tambah deposit → tidak bisa ditambah lagi; diambil = sisa 0, deposit terpakai penuh
+    assert.strictEqual(svc.addOrderDeposit({ order_no: o.order_no, amount: 60000 }).remaining, 0);
+    throwsMsg(() => svc.addOrderDeposit({ order_no: o.order_no, amount: 1000 }), /sudah lunas/);
+    const used0 = svc.shiftSummary().orders.deposit_used;
+    const take = svc.completeOrder({ order_no: o.order_no, zone: 'floor', cash_received: 0, done_by: 'Rina' });
+    assert.deepStrictEqual([take.receipt.deposit, take.receipt.change, svc.shiftSummary().orders.deposit_used], [100000, 0, used0 + 100000]);
+    throwsMsg(() => svc.addOrderDeposit({ order_no: o.order_no, amount: 1000 }), /sudah diambil/);
+    // Pesanan batal → ditolak; batal dengan deposit dikembalikan = seluruh deposit (awal + tambahan)
+    const ob = svc.createOrder(base({ items: [{ sku: 'C-3', qty: 1 }], customer_name: 'Pak Batal', deposit: 5000 }));
+    svc.addOrderDeposit({ order_no: ob.order_no, amount: 5000 });
+    const ref0 = svc.shiftSummary().orders.refunded;
+    svc.cancelOrder({ order_no: ob.order_no, reason: 'Tidak jadi', deposit_action: 'kembali', approver_pin: '111111' });
+    assert.strictEqual(svc.shiftSummary().orders.refunded, ref0 + 10000);
+    throwsMsg(() => svc.addOrderDeposit({ order_no: ob.order_no, amount: 1000 }), /sudah dibatalkan/);
+    // Bukti tambah deposit: deposit lalu, tambah, total deposit, sisa
+    for (const w of ['58', '80']) {
+      const lines = rowsToText(buildOrderRows({ ...r }, { paper_width: w }, { added: 30000 }), COLS[w]);
+      const txt = lines.join('\n');
+      assert.match(txt, /TAMBAH DEPOSIT/);
+      assert.match(txt, /Tgl bayar/);
+      assert.match(txt, /Deposit lalu\s*=\s+10\.000/);
+      assert.match(txt, /Tambah\s*=\s+30\.000/);
+      assert.match(txt, /Total deposit\s*=\s+40\.000/);
+      assert.match(txt, /Sisa bayar\s*=\s+60\.000/);
+      for (const l of lines) assert.ok(l.length <= COLS[w], `baris melebihi ${COLS[w]} kolom: "${l}"`);
+    }
+    assert.doesNotMatch(rowsToText(buildOrderRows(r, { paper_width: '58' }), COLS[58]).join('\n'), /TAMBAH DEPOSIT|Deposit lalu/);
+  });
+
   console.log(`\n${passed} tes pesanan lolos${process.exitCode ? ' (ada yang GAGAL)' : ''}`);
 })();

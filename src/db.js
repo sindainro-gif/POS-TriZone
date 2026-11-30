@@ -347,7 +347,9 @@ const ADDED_COLUMNS = [['inventory', 'sold_out_at', 'DATETIME'], ['stock_transfe
   // Retur: barang yang stok asalnya tidak cukup (JSON: sku, name, stock, qty, short)
   ['stock_transfer_docs', 'short_json', 'TEXT'],
   // Retur: barang sudah dimuat ke truk / dikirim (dicentang per dokumen), dan oleh siapa
-  ['stock_transfer_docs', 'shipped_at', 'DATETIME'], ['stock_transfer_docs', 'shipped_by', 'TEXT']];
+  ['stock_transfer_docs', 'shipped_at', 'DATETIME'], ['stock_transfer_docs', 'shipped_by', 'TEXT'],
+  // Uang pesanan: kasir yang menerima (deposit awal & tambah deposit)
+  ['order_cash', 'created_by', 'TEXT']];
 
 // Tabel lama punya CHECK zona tanpa Gudang Shopee. SQLite tidak bisa mengubah CHECK,
 // jadi tabelnya dibangun ulang dari definisi lamanya (kolom tambahan ikut) dengan daftar zona baru.

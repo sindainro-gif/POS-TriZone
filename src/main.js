@@ -162,11 +162,13 @@ async function printPage(page, { deviceName, pdfName, what }) {
 
 // Rekap tutup shift di printer nota komputer ini (tempat shift ditutup)
 // Bukti pesanan di printer nota komputer ini
-async function printOrder(order, { reprint = false } = {}) {
+async function printOrder(order, { reprint = false, added = 0 } = {}) {
   if (!order || !order.order_no) throw userError('Pesanan tidak ditemukan.');
   const s = await getSettings();
-  const page = receiptPage(buildOrderRows(order, s, { reprint }), s.paper_width, { offsetMm: s.receipt_offset, fontScale: s.receipt_font_scale });
-  return printPage(page, { deviceName: s.printer_name, pdfName: order.order_no, what: 'Bukti pesanan' });
+  const page = receiptPage(buildOrderRows(order, s, { reprint, added }), s.paper_width, { offsetMm: s.receipt_offset, fontScale: s.receipt_font_scale });
+  // Mode uji (PDF): bukti tambah deposit disimpan terpisah dari bukti pesanan awal
+  const pdfName = added > 0 ? `${order.order_no}_Tambah_Deposit_${localNow().replace(/\D/g, '')}` : order.order_no;
+  return printPage(page, { deviceName: s.printer_name, pdfName, what: added > 0 ? 'Bukti tambah deposit' : 'Bukti pesanan' });
 }
 
 async function printShiftRecap(recap, { reprint = false } = {}) {
@@ -425,6 +427,10 @@ function createOrderLocal(a) {
   if (closingShift) throw userError('Sedang proses tutup shift. Pesanan ditahan.');
   return localSvc.createOrder(a);
 }
+function addOrderDepositLocal(a) {
+  if (closingShift) throw userError('Sedang proses tutup shift. Tambah deposit ditahan.');
+  return localSvc.addOrderDeposit(a);
+}
 function completeOrderLocal(a) {
   if (closingShift) throw userError('Sedang proses tutup shift. Pengambilan pesanan ditahan.');
   return localSvc.completeOrder(a);
@@ -434,6 +440,7 @@ const SERVER_MAIN = {
   'main.checkout': checkoutLocal,
   'main.createOrder': createOrderLocal,
   'main.completeOrder': completeOrderLocal,
+  'main.addOrderDeposit': addOrderDepositLocal,
   'main.voidReceipt': (a) => localSvc.voidReceipt(a),
   'main.closeShift': closeShiftLocal,
   'main.pullMaster': pullMasterLocal,
@@ -441,7 +448,7 @@ const SERVER_MAIN = {
   'main.masterOnShiftOpen': pullMasterOnShiftOpen,
 };
 const REMOTE_BLOCKED = new Set([
-  'archiveShift', 'pruneShiftHistory', 'checkout', 'shiftData', 'createOrder', 'completeOrder',
+  'archiveShift', 'pruneShiftHistory', 'checkout', 'shiftData', 'createOrder', 'completeOrder', 'addOrderDeposit',
   // Mother base: kunci toko & antrean kiriman hanya di PC pemilik database (mbStatus boleh, tanpa rahasia)
   'mbConfig', 'mbSaveConfig', 'mbState', 'mbSetState', 'mbQueueHistory', 'mbBatch', 'mbAck', 'mbApplyMaster', 'mbMasterSince',
   'mbApplyKantorOpname',
@@ -937,7 +944,7 @@ const ACCESS = {
   'shift:open': KASIR, 'shift:summary': KASIR, 'shift:receipt': KASIR, 'shift:close': KASIR, 'shift:printRecap': KASIR,
   // Pesanan: semua peran boleh melihat (Gudang tahu barang yang perlu dipesan); membuat/mengambil/membatalkan = Kasir & Admin
   'orders:list': ALL, 'orders:get': ALL, 'orders:due': ALL,
-  'orders:create': KASIR, 'orders:complete': KASIR, 'orders:cancel': KASIR, 'orders:print': KASIR, 'orders:reprint': KASIR,
+  'orders:create': KASIR, 'orders:complete': KASIR, 'orders:cancel': KASIR, 'orders:print': KASIR, 'orders:reprint': KASIR, 'orders:addDeposit': KASIR,
   'sales:checkout': KASIR, 'receipt:print': KASIR, 'receipt:reprint': KASIR, 'receipt:void': KASIR,
   'drawer:open': KASIR, // buka laci kasir (tanpa transaksi, tidak dicatat)
 };
@@ -1098,6 +1105,15 @@ const handlers = {
     }
     autoDrawer(); // sisa bayar pesanan
     return r;
+  },
+  // Tambah deposit (pesanan belum diambil): bukti tambah deposit tercetak (ikut "Cetak nota otomatis"), laci terbuka
+  'orders:addDeposit': async (a = {}) => {
+    const o = await runMain('main.addOrderDeposit', { ...a, by: session.name });
+    if ((await getSettings()).auto_print !== '0') {
+      try { await printOrder(o, { added: o.added }); } catch (err) { o.print_error = err.message; }
+    }
+    autoDrawer(); // uang deposit masuk laci
+    return o;
   },
   'orders:cancel': async (a = {}) => {
     try {

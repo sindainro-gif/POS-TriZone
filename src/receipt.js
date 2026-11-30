@@ -239,13 +239,15 @@ function receiptPage(rows, paperWidth, opts = {}) {
  * Bukti pesanan untuk pelanggan.
  * order: { order_no, created_at, pickup_date, customer_name, customer_phone, items:[{name, qty, unit_price, line_total}], total, deposit, notes, status }
  */
-function buildOrderRows(order = {}, settings = {}, { reprint = false } = {}) {
+// added = jumlah tambah deposit (bukti tambah deposit: deposit sebelumnya, tambah, total deposit)
+function buildOrderRows(order = {}, settings = {}, { reprint = false, added = 0, now = new Date() } = {}) {
   const tm = parseTime(order.created_at);
   const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(order.pickup_date || ''));
   const total = Number(order.total) || 0;
   const dep = Number(order.deposit) || 0;
   const rows = [...headerRows(settings), { t: 'c', s: '** BUKTI PESANAN **' }];
   if (reprint) rows.push({ t: 'c', s: '** CETAK ULANG **' });
+  if (added > 0) rows.push({ t: 'c', s: '** TAMBAH DEPOSIT **' });
   if (settings.demo) rows.push({ t: 'c', s: '** DEMO - BUKAN NOTA ASLI **' });
   if (order.status === 'diambil') rows.push({ t: 'c', s: '** SUDAH DIAMBIL **' });
   if (order.status === 'batal') rows.push({ t: 'c', s: '** PESANAN DIBATALKAN **' });
@@ -253,6 +255,7 @@ function buildOrderRows(order = {}, settings = {}, { reprint = false } = {}) {
   rows.push({ t: 'lr', l: 'No. Pesanan', r: String(order.order_no || '-') });
   rows.push({ t: 'lr', l: 'Tgl pesan', r: tm ? `${tm.d}-${tm.mo}-${tm.y.slice(2)} ${tm.h}:${tm.mi}` : '-' });
   rows.push({ t: 'lr', l: 'Ambil tgl', r: d ? `${d[3]}-${d[2]}-${d[1]}` : '-' });
+  if (added > 0) rows.push({ t: 'lr', l: 'Tgl bayar', r: `${pad2(now.getDate())}-${pad2(now.getMonth() + 1)}-${String(now.getFullYear()).slice(2)} ${pad2(now.getHours())}:${pad2(now.getMinutes())}` });
   rows.push({ t: 'l', s: `Pelanggan: ${order.customer_name || '-'}` });
   if (order.customer_phone) rows.push({ t: 'l', s: `HP: ${order.customer_phone}` });
   rows.push({ t: 'hr' });
@@ -262,7 +265,11 @@ function buildOrderRows(order = {}, settings = {}, { reprint = false } = {}) {
   }
   rows.push({ t: 'hr' });
   rows.push({ t: 'kv', k: 'Total', v: num(total) });
-  rows.push({ t: 'kv', k: 'Deposit', v: num(dep) });
+  if (added > 0) {
+    rows.push({ t: 'kv', k: 'Deposit lalu', v: num(dep - added) });
+    rows.push({ t: 'kv', k: 'Tambah', v: num(added) });
+  }
+  rows.push({ t: 'kv', k: added > 0 ? 'Total deposit' : 'Deposit', v: num(dep) });
   rows.push({ t: 'kv', k: 'Sisa bayar', v: num(total - dep) });
   rows.push({ t: 'hr' });
   if (String(order.notes || '').trim()) {

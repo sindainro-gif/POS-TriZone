@@ -2897,7 +2897,7 @@ views.orders = (() => {
         <td class="r">${num(o.qty)}</td><td class="r">${rp(o.total)}</td><td class="r">${rp(o.deposit)}</td>
         <td class="r"><b>${o.status === 'baru' ? rp(o.remaining) : '-'}</b></td>
         <td>${statusBadge(o)}</td>
-        <td><div class="btn-row"><button class="btn sm ghost" data-act="detail">Detail</button>${o.status === 'baru' && canAct() ? '<button class="btn sm primary" data-act="take">Ambil</button>' : ''}</div></td></tr>`;
+        <td><div class="btn-row"><button class="btn sm ghost" data-act="detail">Detail</button>${o.status === 'baru' && canAct() && o.remaining > 0 ? '<button class="btn sm ghost" data-act="deposit" title="Tambah deposit (barang belum diambil)">+ Deposit</button>' : ''}${o.status === 'baru' && canAct() ? '<button class="btn sm primary" data-act="take">Ambil</button>' : ''}</div></td></tr>`;
     }).join('') || `<tr><td colspan="10" class="empty-row">${empty}</td></tr>`;
     const open = list.filter((o) => o.status === 'baru');
     $('#orCount').textContent = list.length
@@ -2931,6 +2931,7 @@ views.orders = (() => {
     const no = b.closest('tr').dataset.no;
     if (b.dataset.act === 'detail') openDetail(no);
     if (b.dataset.act === 'take') openTake(no);
+    if (b.dataset.act === 'deposit') openAddDeposit(no);
   });
 
   function itemsTable(o) {
@@ -2964,10 +2965,12 @@ views.orders = (() => {
         ${itemsTable(o)}
         <div class="kv"><span>Total</span><b>${rp(o.total)}</b></div>
         <div class="kv"><span>Deposit</span><b>${rp(o.deposit)}</b></div>
+        ${(o.deposits || []).length > 1 ? `<div class="muted small" style="margin:2px 0 6px">Riwayat deposit: ${o.deposits.map((x) => `${fmtTime(x.created_at)} ${rp(x.amount)}${x.created_by ? ` (${esc(x.created_by)})` : ''}`).join(' · ')}</div>` : ''}
         ${open ? `<div class="kv total-line"><span>Sisa bayar saat diambil</span><span>${rp(o.remaining)}</span></div>` : ''}`,
       actions: [
         // Bukti sudah tercetak saat pesanan dibuat: cetak lagi dari daftar = cetak ulang (PIN)
         ...(canAct() ? [{ label: 'Cetak Ulang Bukti', kind: 'ghost', onClick: ({ close }) => { close(); reprintProof(o.order_no); } }] : []),
+        ...(canAct() && open && o.remaining > 0 ? [{ label: 'Tambah Deposit', kind: 'ghost', onClick: ({ close }) => { close(); openAddDeposit(o.order_no); } }] : []),
         ...(canAct() && open ? [{ label: 'Batalkan Pesanan', kind: 'danger', onClick: ({ close }) => { close(); openCancel(o); } }] : []),
         ...(canAct() && open ? [{ label: 'Ambil Barang', kind: 'primary', onClick: ({ close }) => { close(); openTake(o.order_no); } }] : []),
         { label: 'Tutup', kind: canAct() && open ? 'ghost' : 'primary' },
@@ -2976,6 +2979,79 @@ views.orders = (() => {
   }
 
   // Barang pesanan diambil: pilih stok sumber, lunasi sisa bayar → tercatat sebagai penjualan shift ini & nota tercetak
+  // Tambah deposit (barang belum diambil): uang masuk laci shift ini, sisa bayar berkurang, bukti tambah deposit tercetak
+  async function openAddDeposit(order_no) {
+    if (!state.shift) await refreshShift().catch(() => null);
+    if (!state.shift) { sound('err'); toast('Shift belum dibuka. Buka shift di menu Kasir dulu.', 'err'); return; }
+    if (state.connected === false) { sound('err'); toast('Tambah deposit tidak bisa saat terputus dari PC Server.', 'err'); return; }
+    let o;
+    try { o = await api('orders:get', { order_no }); } catch (e) { toast(e.message, 'err'); return; }
+    if (!o || o.status !== 'baru') { toast(o ? 'Pesanan ini sudah tidak menunggu diambil.' : 'Pesanan tidak ditemukan.', 'err'); load(); return; }
+    if (o.remaining <= 0) { toast('Pesanan ini sudah lunas.', 'err'); return; }
+    const rest = o.remaining;
+    const half = Math.ceil(rest / 2 / 1000) * 1000;
+    const quick = [];
+    if (half > 0 && half < rest) quick.push(['50% sisa', half]);
+    for (const v of [50000, 100000, 200000]) if (v < rest && !quick.some((q) => q[1] === v)) quick.push([rp(v), v]);
+    quick.push(['Lunas', rest]);
+    modal({
+      title: `Tambah Deposit — ${o.order_no}`,
+      body: `<p class="muted small" style="margin-top:0"><b>${esc(o.customer_name)}</b> · diambil ${fmtYmd(o.pickup_date)}. Uang masuk laci shift ini (bukan omset).
+          Barang tetap belum diambil; stok belum dipotong.</p>
+        <div class="kv"><span>Total pesanan</span><b>${rp(o.total)}</b></div>
+        <div class="kv"><span>Deposit sudah dibayar</span><b>${rp(o.deposit)}</b></div>
+        <div class="kv"><span>Sisa bayar</span><b>${rp(rest)}</b></div>
+        <div class="field" style="margin-top:10px"><label>Tambah deposit *</label><input id="adAmt" class="money" inputmode="numeric" autocomplete="off" placeholder="0">
+          <div class="quick-cash" id="adQuick">${quick.map(([l, v]) => `<button data-v="${v}">${l}</button>`).join('')}</div></div>
+        <div class="change-row"><span>Sisa bayar saat diambil</span><strong id="adRest">${rp(rest)}</strong></div>`,
+      actions: [
+        { label: 'Batal', kind: 'ghost' },
+        {
+          label: 'Simpan Deposit',
+          kind: 'primary',
+          onClick: async ({ close, el, btn }) => {
+            const amount = moneyVal($('#adAmt', el));
+            if (amount <= 0) { sound('err'); toast('Isi jumlah tambah deposit.', 'err'); $('#adAmt', el).focus(); return; }
+            if (amount > rest) { sound('err'); toast(`Tambah deposit melebihi sisa bayar (${rp(rest)}).`, 'err'); $('#adAmt', el).focus(); return; }
+            btn.disabled = true;
+            try {
+              const r = await api('orders:addDeposit', { order_no: o.order_no, amount });
+              close();
+              sound('ok');
+              toast(`Deposit ${rp(r.added)} ditambahkan ke ${r.order_no}. ${r.remaining > 0 ? `Sisa bayar ${rp(r.remaining)}.` : 'Pesanan sudah lunas.'}`, 'ok', 7000);
+              if (r.print_error) { sound('err'); toast(r.print_error, 'err', 8000); }
+              load();
+            } catch (e) {
+              btn.disabled = false;
+              sound('err');
+              toast(e.message, 'err', 7000);
+            }
+          },
+        },
+      ],
+      onOpen: (el) => {
+        const amt = $('#adAmt', el);
+        const upd = () => {
+          const v = moneyVal(amt);
+          const out = $('#adRest', el);
+          out.textContent = v > rest ? `Lebih ${rp(v - rest)}` : rp(rest - v);
+          out.classList.toggle('neg', v > rest);
+        };
+        bindMoney(amt);
+        amt.addEventListener('input', upd);
+        amt.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('.modal-foot .btn.primary', el).click(); } });
+        $('#adQuick', el).addEventListener('click', (e) => {
+          const b = e.target.closest('[data-v]');
+          if (!b) return;
+          setMoney(amt, Number(b.dataset.v));
+          upd();
+          amt.focus();
+        });
+        amt.focus();
+      },
+    });
+  }
+
   async function openTake(order_no) {
     if (!state.shift) await refreshShift().catch(() => null);
     if (!state.shift) { sound('err'); toast('Shift belum dibuka. Buka shift di menu Kasir dulu.', 'err'); return; }
