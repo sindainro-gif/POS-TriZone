@@ -85,7 +85,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -632,6 +632,18 @@ function fileAccurate() {
   assert.throws(() => sebagai(OWNER, "select public.wajibkan_ganti_sandi('owner@uji.local')"), /akun sendiri/);
   assert.throws(() => q("set role anon; select public.selesai_ganti_sandi()"), /permission denied/);
   ok('pengguna: wajib ganti sandi hanya diatur owner (bukan untuk diri sendiri), tampil di saya() & daftar, selesai oleh pengguna sendiri');
+
+  // Hapus pengguna: riwayat sebagai pelaku (FK non-cascade ke pengguna) dihitung; percakapan asisten tidak
+  const riwayat = (email) => JSON.parse(sebagai(OWNER, `select public.riwayat_pengguna('${email}')`) || 'null');
+  assert.strictEqual(riwayat('baru@uji.local').total, 0);
+  assert.strictEqual(riwayat('tidak@ada.local'), null);
+  const rOwner = riwayat('OWNER@uji.local');
+  assert.ok(rOwner.total > 0, JSON.stringify(rOwner));
+  assert.ok(rOwner.rincian.some((x) => x.kolom === 'direview_oleh' && x.n > 0), JSON.stringify(rOwner)); // menyetujui SO
+  assert.ok(rOwner.rincian.every((x) => !/asisten/.test(x.tabel)));
+  assert.throws(() => sebagai(ADMIN, "select public.riwayat_pengguna('baru@uji.local')"), /Hanya owner/);
+  assert.throws(() => q("set role anon; select public.riwayat_pengguna('baru@uji.local')"), /permission denied/);
+  ok('pengguna: riwayat_pengguna menghitung riwayat pelaku (mis. penyetuju SO) sebelum hapus, hanya owner');
 
   // ---------------------------------------------------------------- Laporan Mutasi Item
   await mb.kirim({ force: true });

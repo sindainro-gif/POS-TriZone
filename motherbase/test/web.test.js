@@ -894,6 +894,38 @@ function fileAccurate() {
     await masuk('owner@contoh.local', 'owner123');
     ok('pengguna: owner menambah pengguna dengan kata sandi sementara (sekali tampil), email dobel ditolak, login pertama wajib membuat kata sandi, ganti kata sandi, reset oleh owner');
 
+    // Hapus pengguna: tanpa riwayat → terhapus; punya riwayat → ditolak, tawarkan Nonaktifkan; nonaktif disembunyikan
+    await buka('pengguna');
+    await page.click('#pgDaftar tr.klik:has-text("gudang.baru@contoh.local")');
+    await page.click('.modal-kaki button:has-text("Hapus")');
+    await page.click('.modal-kaki .btn.danger:has-text("Hapus")');
+    await toastCocok(/dihapus/);
+    await page.waitForFunction(() => !/gudang\.baru@contoh\.local/.test(document.querySelector('#pgDaftar').textContent));
+    assert.strictEqual((await db("select count(*)::int n from auth.users where email = 'gudang.baru@contoh.local'"))[0].n, 0);
+    const [{ id: idAdmin }] = await db("select id from auth.users where email = 'admin@contoh.local'");
+    const [{ ctid: barisSo, asal }] = await db('select ctid::text, direview_oleh::text as asal from stok_opname_review where direview_oleh is not null limit 1');
+    await db('update stok_opname_review set direview_oleh = $1 where ctid = $2::tid', [idAdmin, barisSo]);
+    try {
+      await page.click('#pgDaftar tr.klik:has-text("admin@contoh.local")');
+      await page.click('.modal-kaki button:has-text("Hapus")');
+      await page.click('.modal-kaki .btn.danger:has-text("Hapus")');
+      await page.waitForSelector('#pgAlasan');
+      assert.match(await page.textContent('#pgAlasan'), /1 riwayat[\s\S]*Nonaktifkan/);
+      await shot('09c-pengguna-tidak-bisa-dihapus');
+      await page.click('.modal-kaki .btn.danger:has-text("Nonaktifkan")');
+      await toastCocok(/dinonaktifkan/);
+      assert.deepStrictEqual(await db("select p.aktif from pengguna p join auth.users u on u.id = p.id where u.email = 'admin@contoh.local'"), [{ aktif: false }]);
+      await page.waitForFunction(() => !/admin@contoh\.local/.test(document.querySelector('#pgDaftar').textContent));
+      assert.match(await page.textContent('#pgJumlah'), /1 nonaktif \(disembunyikan\)/);
+      await page.check('#pgNonaktif');
+      await page.waitForFunction(() => /admin@contoh\.local[\s\S]*Nonaktif/.test(document.querySelector('#pgDaftar').textContent));
+      await page.uncheck('#pgNonaktif');
+    } finally {
+      await db('update stok_opname_review set direview_oleh = $1 where ctid = $2::tid', [asal, barisSo]);
+      await db('update pengguna set aktif = true where id = $1', [idAdmin]);
+    }
+    ok('pengguna: hapus pengguna tanpa riwayat (akun hilang); yang punya riwayat ditolak lalu dinonaktifkan; nonaktif disembunyikan kecuali dicentang');
+
     await page.setViewportSize({ width: 390, height: 844 });
     await buka('ringkasan').catch(async () => { await page.click('#btnMenu'); await buka('ringkasan'); });
     await tunggu(500);
@@ -922,7 +954,7 @@ function fileAccurate() {
     ok('pemilik toko: menu terbatas, hanya data TRP, halaman kantor tidak bisa dibuka');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
-    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409/.test(k));
+    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k));
     assert.deepStrictEqual(nyata, [], `error di konsol browser:\n${nyata.join('\n')}`);
     ok('tidak ada error JavaScript di konsol browser');
     console.log(`\n${lulus} uji browser lulus · tangkapan layar: ${OUT}`);

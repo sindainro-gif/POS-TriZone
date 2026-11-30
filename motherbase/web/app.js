@@ -1963,7 +1963,9 @@ async function panggilFungsi(nama, body) {
   if (error) {
     let msg = error.message;
     try { const j = await error.context.json(); msg = j.error || msg; } catch (_) { /* bukan JSON */ }
-    throw new Error(msg);
+    const galat = new Error(msg);
+    galat.status = error.context && error.context.status;
+    throw galat;
   }
   return data;
 }
@@ -2021,9 +2023,15 @@ function infoLogin(judul, email, sandi) {
 
 async function hPengguna(el) {
   el.innerHTML = `${head('Pengguna', 'Tambah pengguna di sini: email, nama, peran, dan kata sandi sementara. Pengguna wajib membuat kata sandi sendiri saat login pertama. Tidak ada email yang dikirim.', '<button class="btn primary" id="pgTambah">+ Tambah pengguna</button>')}
-    <div class="card" id="pgDaftar"></div>`;
+    <div class="card"><div class="card-head"><div class="muted small" id="pgJumlah"></div>
+      <label class="row small" style="gap:6px"><input type="checkbox" id="pgNonaktif" ${S.pgNonaktif ? 'checked' : ''}>Tampilkan nonaktif</label></div>
+      <div id="pgDaftar"></div></div>`;
+  $('#pgNonaktif', el).addEventListener('change', (e) => { S.pgNonaktif = e.target.checked; muat(); });
   async function muat() {
-    const rows = await rpc('daftar_pengguna');
+    const semua = await rpc('daftar_pengguna');
+    const nNonaktif = semua.filter((r) => !r.aktif).length;
+    const rows = S.pgNonaktif ? semua : semua.filter((r) => r.aktif);
+    $('#pgJumlah', el).textContent = `${num(semua.length - nNonaktif)} pengguna aktif${nNonaktif ? ` · ${num(nNonaktif)} nonaktif${S.pgNonaktif ? '' : ' (disembunyikan)'}` : ''}`;
     const box = $('#pgDaftar', el);
     box.innerHTML = tabel([{ k: 'nama', judul: 'Nama', fmt: (v) => `<b>${esc(v)}</b>` }, { k: 'email', judul: 'Email' }, { k: 'peran', judul: 'Peran', fmt: (v) => esc(LABEL_PERAN[v] || v) },
       { k: 'kode_toko', judul: 'Toko', fmt: (v) => esc(v || '-') },
@@ -2034,7 +2042,9 @@ async function hPengguna(el) {
   function form(u) {
     const baru = !u;
     u = u || { aktif: true, peran: 'admin_kantor' };
-    const aksi = [{ label: 'Batal' }];
+    const aksi = [];
+    if (!baru && u.id !== S.profil.id) aksi.push({ label: 'Hapus', kelas: 'danger', onClick: ({ tutup }) => { tutup(); hapus(u); } });
+    aksi.push({ label: 'Batal' });
     if (!baru && u.id !== S.profil.id) aksi.push({ label: 'Reset kata sandi', onClick: ({ tutup }) => { tutup(); resetSandi(u); } });
     aksi.push({ label: baru ? 'Tambah' : 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
       const pr = $('#uPeran', m).value;
@@ -2066,6 +2076,26 @@ async function hPengguna(el) {
       },
       aksi,
     });
+  }
+  // Hapus permanen hanya bila belum punya riwayat; bila sudah, tawarkan Nonaktifkan (riwayat tetap utuh)
+  async function hapus(u) {
+    if (!(await konfirmasi(`Hapus ${u.nama}`, `Akun <b>${esc(u.email)}</b> dihapus permanen dan tidak bisa login lagi. Pengguna yang sudah punya riwayat
+      (menyetujui SO, membuat PO, mengimpor surat jalan, …) tidak bisa dihapus, hanya dinonaktifkan.`, 'Hapus', true))) return;
+    try {
+      await panggilFungsi('pengguna', { aksi: 'hapus', email: u.email });
+      toast(`${u.nama} dihapus.`);
+      muat();
+    } catch (e) {
+      if (e.status !== 409) { toast(pesanError(e), 'bad'); return; }
+      modal({
+        judul: `${u.nama} tidak bisa dihapus`,
+        isi: `<p style="margin:0" id="pgAlasan">${esc(e.message)}</p>`,
+        aksi: [{ label: 'Tutup' }, ...(u.aktif ? [{ label: 'Nonaktifkan', kelas: 'danger', onClick: async ({ tutup }) => {
+          await rpc('atur_pengguna', { p_email: u.email, p_nama: u.nama, p_peran: u.peran, p_kode_toko: u.kode_toko, p_aktif: false });
+          tutup(); toast(`${u.nama} dinonaktifkan.`); muat();
+        } }] : [])],
+      });
+    }
   }
   function resetSandi(u) {
     modal({

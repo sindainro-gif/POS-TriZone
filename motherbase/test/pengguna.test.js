@@ -13,7 +13,7 @@ async function t(nama, fn) {
 
   // Tiruan: akun Supabase Auth (admin) dan RPC database dengan aturan yang sama seperti migrasi
   function dunia({ peran = 'owner', aturGagal = null } = {}) {
-    const w = { akun: new Map([['owner@x.id', { id: 'u-owner', sandi: 'lama' }]]), pengguna: new Map([['owner@x.id', { peran: 'owner', wajib: false }]]), log: [] };
+    const w = { akun: new Map([['owner@x.id', { id: 'u-owner', sandi: 'lama' }]]), pengguna: new Map([['owner@x.id', { peran: 'owner', aktif: true, wajib: false }]]), riwayat: {}, log: [] };
     let n = 0;
     w.admin = {
       createUser: async ({ email, password }) => {
@@ -29,7 +29,7 @@ async function t(nama, fn) {
       },
       deleteUser: async (id) => {
         w.log.push(['deleteUser', id]);
-        for (const [e, a] of w.akun) if (a.id === id) w.akun.delete(e);
+        for (const [e, a] of w.akun) if (a.id === id) { w.akun.delete(e); w.pengguna.delete(e); } // pengguna ikut cascade
       },
     };
     w.db = {
@@ -40,10 +40,11 @@ async function t(nama, fn) {
         if (fn === 'atur_pengguna') {
           if (aturGagal) throw new Error(aturGagal);
           if (!w.akun.has(a.p_email)) throw new Error('Akun belum ada');
-          w.pengguna.set(a.p_email, { nama: a.p_nama, peran: a.p_peran, kode_toko: a.p_kode_toko, wajib: false });
+          w.pengguna.set(a.p_email, { nama: a.p_nama, peran: a.p_peran, kode_toko: a.p_kode_toko, aktif: a.p_aktif, wajib: false });
           return {};
         }
         if (fn === 'wajibkan_ganti_sandi') { w.pengguna.get(a.p_email).wajib = true; return null; }
+        if (fn === 'riwayat_pengguna') return w.akun.has(a.p_email) ? { total: w.riwayat[a.p_email] || 0, rincian: [] } : null;
         throw new Error(`rpc ${fn}?`);
       },
     };
@@ -71,7 +72,7 @@ async function t(nama, fn) {
     assert.deepStrictEqual(await w.jalan({ aksi: 'buat', email: '  Toko.Baru@X.id ', nama: ' Bu Ani ', peran: 'pemilik_toko', kode_toko: 'MLG', sandi: 'sementara1' }),
       { ok: true, email: 'toko.baru@x.id' });
     assert.strictEqual(w.akun.get('toko.baru@x.id').sandi, 'sementara1');
-    assert.deepStrictEqual(w.pengguna.get('toko.baru@x.id'), { nama: 'Bu Ani', peran: 'pemilik_toko', kode_toko: 'MLG', wajib: true });
+    assert.deepStrictEqual(w.pengguna.get('toko.baru@x.id'), { nama: 'Bu Ani', peran: 'pemilik_toko', kode_toko: 'MLG', aktif: true, wajib: true });
   });
 
   await t('buat: email tidak valid / sandi pendek / nama kosong ditolak', async () => {
@@ -107,7 +108,28 @@ async function t(nama, fn) {
     assert.strictEqual(w.pengguna.get('c@x.id').wajib, true);
     await ditolak(w.jalan({ aksi: 'reset_sandi', email: 'owner@x.id', sandi: 'sementara2' }), 400, /akun sendiri/);
     await ditolak(w.jalan({ aksi: 'reset_sandi', email: 'z@x.id', sandi: 'sementara2' }), 404, /tidak ditemukan/);
-    await ditolak(w.jalan({ aksi: 'hapus', email: 'c@x.id', sandi: 'sementara2' }), 400, /Aksi tidak dikenal/);
+    await ditolak(w.jalan({ aksi: 'ubah_email', email: 'c@x.id', sandi: 'sementara2' }), 400, /Aksi tidak dikenal/);
+  });
+
+  await t('hapus: tanpa riwayat → akun & data pengguna hilang; sendiri, tak dikenal, punya riwayat, owner terakhir ditolak', async () => {
+    const w = dunia();
+    await w.jalan({ aksi: 'buat', email: 'uji@x.id', nama: 'Akun Uji', peran: 'pemilik_toko', kode_toko: 'TRP', sandi: 'sementara1' });
+    assert.deepStrictEqual(await w.jalan({ aksi: 'hapus', email: ' UJI@x.id ' }), { ok: true, email: 'uji@x.id' });
+    assert.ok(!w.akun.has('uji@x.id') && !w.pengguna.has('uji@x.id'));
+    await ditolak(w.jalan({ aksi: 'hapus', email: 'owner@x.id' }), 400, /Akun sendiri/);
+    await ditolak(w.jalan({ aksi: 'hapus', email: 'z@x.id' }), 404, /tidak ditemukan/);
+    await w.jalan({ aksi: 'buat', email: 'staf@x.id', nama: 'Staf', peran: 'gudang', sandi: 'sementara1' });
+    w.riwayat['staf@x.id'] = 3;
+    await ditolak(w.jalan({ aksi: 'hapus', email: 'staf@x.id' }), 409, /3 riwayat[\s\S]*Nonaktifkan/);
+    assert.ok(w.akun.has('staf@x.id'));
+    // Owner lain yang aktif masih ada → owner bisa dihapus; owner aktif terakhir tidak
+    await w.jalan({ aksi: 'buat', email: 'owner2@x.id', nama: 'Owner 2', peran: 'owner', sandi: 'sementara1' });
+    w.pengguna.get('owner@x.id').aktif = false;
+    await ditolak(w.jalan({ aksi: 'hapus', email: 'owner2@x.id' }), 400, /Owner aktif terakhir/);
+    w.pengguna.get('owner@x.id').aktif = true;
+    assert.deepStrictEqual(await w.jalan({ aksi: 'hapus', email: 'owner2@x.id' }), { ok: true, email: 'owner2@x.id' });
+    const bukanOwner = dunia({ peran: 'admin_kantor' });
+    await ditolak(bukanOwner.jalan({ aksi: 'hapus', email: 'owner@x.id' }), 403, /Hanya owner/);
   });
 
   console.log(`\n${lulus} uji pengguna lulus`);
