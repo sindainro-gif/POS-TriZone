@@ -199,7 +199,7 @@
         <div class="row-3">
           <div class="field"><label>Ambil dari</label><select id="rtFrom"></select></div>
           <div class="field"><label>Supplier</label><input id="rtSupplier" maxlength="100" list="rtSupplierList" autocomplete="off" placeholder="Nama supplier (opsional)"><datalist id="rtSupplierList"></datalist></div>
-          <div class="field"><label>No. Dokumen Retur</label><input id="rtRef" maxlength="60" autocomplete="off" placeholder="Opsional, mis. nomor surat retur"></div>
+          <div class="field"><label>Nomor Tag Karung</label><input id="rtRef" maxlength="60" autocomplete="off" placeholder="Opsional, nomor pada tag karung"></div>
         </div>
         <div class="field">
           <label>Barang</label>
@@ -234,7 +234,7 @@
               <option value="toko">Masih di toko</option>
               <option value="dikirim">Sudah dikirim</option>
             </select>
-            <input id="rtSearch" class="search" placeholder="Cari no. retur / supplier / barang / alasan…">
+            <input id="rtSearch" class="search" placeholder="Cari no. retur / tag karung / supplier / barang…">
           </div>
         </div>
         <p class="muted small" style="margin-top:-4px">Centang <b>Status Kirim</b> setelah barang retur dimuat ke truk / dikembalikan ke gudang. Yang belum dicentang = barangnya masih di toko.</p>

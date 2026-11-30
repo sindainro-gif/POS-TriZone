@@ -1051,7 +1051,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
   function createReturnDoc({ from_zone, supplier_name, ref_no, reason, items = [] } = {}) {
     if (!RETURN_FROM.includes(from_zone)) fail('Asal stok retur harus Gudang BS atau Gudang Utama.');
     const supplier = toStr(supplier_name, 'Supplier', { max: 100 });
-    const ref = toStr(ref_no, 'No. dokumen retur', { max: 60 });
+    const ref = toStr(ref_no, 'Nomor tag karung', { max: 60 });
     const why = toStr(reason, 'Alasan', { max: 200 });
     const lines = transferLines(items);
     const now = localNow();
@@ -1997,8 +1997,8 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
       const docs = db.all('SELECT id, doc_no, from_zone, to_zone, reason, created_at, line_count, total_qty, supplier_name, ref_no FROM stock_transfer_docs WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
       const lines = docs.length ? groupBy(db.all('SELECT doc_id, sku, qty FROM stock_transfers WHERE doc_id BETWEEN ? AND ? ORDER BY id',
         [docs[0].id, docs[docs.length - 1].id]), 'doc_id') : new Map();
-      // Retur Barang: supplier & no. dokumen retur ikut di kolom alasan (kolom yang sudah dibaca kantor)
-      const why = (r) => [r.supplier_name && `Supplier: ${r.supplier_name}`, r.ref_no && `No. ${r.ref_no}`, r.reason].filter(Boolean).join(' · ').slice(0, 300);
+      // Retur Barang: supplier & nomor tag karung ikut di kolom alasan (kolom yang sudah dibaca kantor)
+      const why = (r) => [r.supplier_name && `Supplier: ${r.supplier_name}`, r.ref_no && `Tag karung: ${r.ref_no}`, r.reason].filter(Boolean).join(' · ').slice(0, 300);
       return { docs: docs.map(({ id, supplier_name, ref_no, ...r }) => ({ ...r, reason: why({ ...r, supplier_name, ref_no }), lines: numbered(lines.get(id), 'doc_id') })),
         last: docs.length ? docs[docs.length - 1].id : cur, full: docs.length === limit };
     }

@@ -197,9 +197,9 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     assert.deepStrictEqual(s.listTransferDocs({ returns: true, q: 'plastik' }).map((d) => d.doc_no), [r1.doc_no]);
     assert.deepStrictEqual(s.listTransferDocs({ returns: true, q: 'SR-001' }).map((d) => d.doc_no), [r1.doc_no]);
     assert.deepStrictEqual(s.returnSuppliers(), ['PT Plastik Jaya']);
-    // Kantor: supplier & no. dokumen retur ikut di alasan, tetap ke zona supplier
+    // Kantor: supplier & nomor tag karung ikut di alasan, tetap ke zona supplier
     const sent = s.mbBatch({ force: true }).dokumen.transfers.find((d) => d.doc_no === r1.doc_no);
-    assert.deepStrictEqual([sent.to_zone, sent.reason, sent.supplier_name], ['supplier', 'Supplier: PT Plastik Jaya · No. SR-001 · Cacat pabrik', undefined]);
+    assert.deepStrictEqual([sent.to_zone, sent.reason, sent.supplier_name], ['supplier', 'Supplier: PT Plastik Jaya · Tag karung: SR-001 · Cacat pabrik', undefined]);
     assert.deepStrictEqual(sent.lines.map((l) => [l.sku, l.qty]), [['RB-A', 25]]);
     assert.deepStrictEqual([r1.short, s.listReturnShorts()], [[], []]);
     // Stok asal tidak cukup tetap boleh diretur: stok jadi minus, barangnya dicatat (yang cukup tidak ikut)

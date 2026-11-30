@@ -1495,7 +1495,7 @@ views.returns = (() => {
     histRows = rows;
     $('#rtTokoCount').textContent = diToko.length ? `${num(diToko.length)} retur barangnya masih di toko (belum dikirim)` : 'Semua retur sudah dikirim';
     $('#rtHistory').innerHTML = rows.length ? rows.map((d) => `<tr class="${d.cancelled_at ? 'cancelled' : ''}">
-        <td class="muted">${fmtTime(d.created_at)}</td><td class="mono"><b>${esc(d.doc_no)}</b>${cancelledTag(d)}${d.short_count ? ` <span class="badge bs" title="Stok asal tidak cukup saat retur">Stok kurang ${num(d.short_count)}</span>` : ''}${d.ref_no ? `<div class="psub">${esc(d.ref_no)}</div>` : ''}</td>
+        <td class="muted">${fmtTime(d.created_at)}</td><td class="mono"><b>${esc(d.doc_no)}</b>${cancelledTag(d)}${d.short_count ? ` <span class="badge bs" title="Stok asal tidak cukup saat retur">Stok kurang ${num(d.short_count)}</span>` : ''}${d.ref_no ? `<div class="psub">Tag karung ${esc(d.ref_no)}</div>` : ''}</td>
         <td>${esc(d.supplier_name || '-')}</td><td>${zoneTag(d.from_zone)}</td>
         <td class="r">${num(d.line_count)}</td><td class="r"><b>${num(d.total_qty)}</b></td><td>${esc(d.reason || '-')}</td>
         <td>${shipCell(d)}</td>
@@ -1586,7 +1586,7 @@ views.returns = (() => {
       wide: true,
       body: `${cancelInfo(d)}<div class="kv"><span>Tanggal</span><b>${fmtTime(d.created_at)}</b></div>
         <div class="kv"><span>Supplier</span><b>${esc(d.supplier_name || '-')}</b></div>
-        <div class="kv"><span>No. dokumen retur</span><b>${esc(d.ref_no || '-')}</b></div>
+        <div class="kv"><span>Nomor tag karung</span><b>${esc(d.ref_no || '-')}</b></div>
         <div class="kv"><span>Diambil dari</span><b>${zoneTag(d.from_zone)}</b></div>
         <div class="kv"><span>Alasan</span><b>${esc(d.reason || '-')}</b></div>
         ${d.cancelled_at ? '' : `<div class="kv"><span>Status kirim</span><b>${d.shipped_at ? `Sudah dimuat / dikirim · ${fmtTime(d.shipped_at)}${d.shipped_by ? ` · ${esc(d.shipped_by)}` : ''}` : '<span class="diff-neg">Masih di toko</span>'}</b></div>`}
