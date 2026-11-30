@@ -229,9 +229,11 @@ async function buatDataDemo(dbUrl, opsi = {}) {
     { sku: 'PLJ-002', counted: p['PLJ-002'].floor_stock - 2 }] });
   trp.createTransferDoc({ from_zone: 'warehouse', to_zone: 'shopee', reason: 'Stok online', items: [{ sku: 'RTN-002', qty: 5 }] });
   trp.createTransferDoc({ from_zone: 'shopee', to_zone: 'shopee_sold', reason: 'Pesanan Shopee', items: [{ sku: 'RTN-002', qty: 2 }] });
-  // Retur ke supplier (kantor): barang rusak dipindah ke Gudang BS, lalu dikirim balik
+  // Retur ke supplier (kantor): barang rusak dipindah ke Gudang BS, lalu dikirim balik lewat menu Retur Barang
+  // (Trizone 1.23.16+: dokumen RB-…, tetap mutasi ke 'supplier' di mother base)
   trp.createTransferDoc({ from_zone: 'floor', to_zone: 'damaged', reason: 'Pecah di rak', items: [{ sku: 'RTN-004', qty: 3 }, { sku: 'PLJ-005', qty: 2 }] });
-  trp.createTransferDoc({ from_zone: 'damaged', to_zone: 'supplier', reason: 'Retur BS ke kantor', items: [{ sku: 'RTN-004', qty: 3 }, { sku: 'PLJ-005', qty: 2 }] });
+  trp.createReturnDoc({ from_zone: 'damaged', supplier_name: 'Kantor', ref_no: 'KRG-001', reason: 'Retur BS ke kantor',
+    items: [{ sku: 'RTN-004', qty: 3 }, { sku: 'PLJ-005', qty: 2 }] });
   for (const t of TOKO) {
     const svc = tokoSvc[t.kode].svc;
     svc.openShift({ cashier_name: 'Rina' });
