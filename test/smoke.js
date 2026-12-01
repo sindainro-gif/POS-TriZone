@@ -1085,11 +1085,15 @@ app.on('browser-window-created', (_e, win) => {
           transfers: (await call('transfers:list', {})).ok, receptions: (await call('receptions:list', {})).ok, opname: (await call('opname:list', {})).ok,
           imp: !document.querySelector('#pdImport').classList.contains('hidden'), cancel: !deny(await call('transfers:cancel', { id: 0, reason: 'uji', approver_pin: '0' })),
           drawer: deny(await call('drawer:open')), order: deny(await call('orders:create', { items: [] })), settings: deny(await call('settings:save', { store_name: 'X' })),
+          // Printer label di Cetak Barcode: boleh diganti (bukan hanya Admin); printer nota tetap Admin
+          label: (await call('printer:setLabel', { name: 'Printer Label Mira' })).ok && (await call('settings:get')).data.label_printer_name === 'Printer Label Mira'
+            && (await call('printer:setLabel', { name: '' })).ok,
+          receiptPrinter: deny(await call('settings:save', { printer_name: 'X' })),
           view: (go('returns'), state.view) };
       })()`);
       console.log('menu Mira (Manukan):', mNav, JSON.stringify(mAcc));
       if (mNav !== 'orders,transfers,receiving,opname,products,barcode' || !mAcc.returns || !mAcc.returnsMake || !mAcc.transfers || !mAcc.receptions || !mAcc.opname
-        || !mAcc.imp || !mAcc.cancel || !mAcc.drawer || !mAcc.order || !mAcc.settings || mAcc.view === 'returns') {
+        || !mAcc.imp || !mAcc.cancel || !mAcc.drawer || !mAcc.order || !mAcc.settings || !mAcc.label || !mAcc.receiptPrinter || mAcc.view === 'returns') {
         throw new Error('peran Manukan seharusnya sama dengan Gudang tanpa Retur Barang');
       }
       await shot('11-login-mira-manukan');

@@ -940,6 +940,7 @@ const ACCESS = {
   'rcDrafts:list': GUDANG, 'rcDrafts:count': GUDANG, 'rcDrafts:create': GUDANG, 'rcDrafts:process': GUDANG, 'rcDrafts:delete': GUDANG,
   'labels:designs': GUDANG, 'labels:saveDesign': GUDANG, 'labels:deleteDesign': GUDANG, 'labels:setDefault': GUDANG,
   'labels:fromReception': GUDANG, 'labels:preview': GUDANG, 'labels:print': GUDANG,
+  'printer:setLabel': GUDANG, // pilih printer label di Cetak Barcode (semua pengguna menu itu, bukan hanya Admin)
   'drafts:list': KASIR, 'drafts:save': KASIR, 'drafts:take': KASIR, 'drafts:delete': KASIR,
   'shift:open': KASIR, 'shift:summary': KASIR, 'shift:receipt': KASIR, 'shift:close': KASIR, 'shift:printRecap': KASIR,
   // Pesanan: semua peran boleh melihat (Gudang tahu barang yang perlu dipesan); membuat/mengambil/membatalkan = Kasir & Admin
@@ -1169,6 +1170,13 @@ const handlers = {
     return labelPreview(config, products.length ? products : [SAMPLE_PRODUCT], { single: !!single });
   },
   'labels:print': (a) => printLabels(a),
+  // Printer label komputer ini (device.json). Hanya kunci ini — pengaturan lain tetap lewat settings:save (Admin)
+  'printer:setLabel': async ({ name } = {}) => {
+    const n = String(name ?? '').trim();
+    if (n.length > 200) throw userError('Nama printer terlalu panjang.');
+    device = saveDevice(DATA_DIR, { label_printer_name: n });
+    return getSettings();
+  },
 
   'transfers:create': (a) => svc.createTransferDoc(a),
   'transfers:list': (a) => svc.listTransferDocs(a),

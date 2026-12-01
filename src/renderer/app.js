@@ -2809,8 +2809,16 @@ views.barcode = (() => {
     $('#lbPrinter').innerHTML = opts.join('');
     $('#lbPrinter').value = saved;
   }
+  // Printer label (per komputer): semua pengguna Cetak Barcode boleh mengganti
   $('#lbPrinter').addEventListener('change', async () => {
-    try { state.settings = await api('settings:save', { label_printer_name: $('#lbPrinter').value }); } catch (e) { toast(e.message, 'err'); }
+    const sel = $('#lbPrinter');
+    try {
+      state.settings = await api('printer:setLabel', { name: sel.value });
+      toast(`Printer label: ${sel.value ? sel.options[sel.selectedIndex].text : 'Printer default Windows'}.`, 'ok', 3000);
+    } catch (e) {
+      toast(e.message, 'err');
+      sel.value = state.settings.label_printer_name || ''; // kembali ke pilihan yang tersimpan
+    }
   });
 
   $('#lbPrint').addEventListener('click', async () => {
