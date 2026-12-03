@@ -672,7 +672,8 @@ async function hStok(el) {
     const f = S.opnameKantor || (S.opnameKantor = { toko: (S.toko.find((t) => t.punya_kunci) || S.toko[0] || {}).kode || '', kategori: '', merk: '', status: '', waktu: '' });
     const bolehBuat = ['owner', 'admin_kantor'].includes(peran());
     const ZONA = Object.fromEntries(MbOpnameKantor.ZONA.map((z) => [z.id, z.label]));
-    const STATUS = { dikirim: ['warn', 'Menunggu toko'], diterapkan: ['ok', 'Diterapkan'], batal: ['', 'Batal'] };
+    const STATUS = { dikirim: ['warn', 'Menunggu toko'], diterapkan: ['ok', 'Diterapkan'], batal: ['', 'Batal'],
+      minta_batal: ['warn', 'Menunggu toko membatalkan'], dibatalkan: ['bad', 'Dibatalkan, stok dikembalikan'] };
     const tanda = (v, t) => (Number(v) ? `${t}${num(v)}` : '0');
     isi.innerHTML = `${bolehBuat ? `<div class="card"><div class="card-head"><div><h2>Buat opname dari kantor</h2>
         <div class="muted small">Fisik dihitung orang kantor; hasilnya langsung mengubah stok Trizone toko (tidak lewat toko).</div></div></div>
@@ -693,7 +694,7 @@ async function hStok(el) {
         <div id="okPratinjau"></div></div>`
     : '<div class="alert" style="margin-bottom:14px">Opname dari kantor dibuat oleh owner atau admin kantor. Riwayatnya bisa dilihat di bawah.</div>'}
       <div class="card"><div class="card-head"><h2>Riwayat opname kantor</h2>
-        <select id="okStatus" aria-label="Status">${[['', 'Semua status'], ['dikirim', 'Menunggu toko'], ['diterapkan', 'Diterapkan'], ['batal', 'Batal']]
+        <select id="okStatus" aria-label="Status">${[['', 'Semua status'], ['dikirim', 'Menunggu toko'], ['diterapkan', 'Diterapkan'], ['batal', 'Batal'], ['minta_batal', 'Menunggu toko membatalkan'], ['dibatalkan', 'Dibatalkan (stok dikembalikan)']]
           .map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
         <div id="okDaftar"><div class="kosong">Memuat…</div></div></div>`;
 
@@ -706,7 +707,9 @@ async function hStok(el) {
       { k: 'jumlah_barang', judul: 'Barang', num: true, fmt: (v, r) => `${num(v)} dihitung<div class="muted small">${num(r.jumlah_selisih)} selisih</div>` },
       { k: 'plus_qty', judul: 'Plus / minus', num: true, fmt: (v, r) => `${tanda(v, '+')} / ${tanda(r.minus_qty, '−')}` },
       { k: 'nilai_selisih', judul: 'Nilai selisih', num: true, fmt: rp },
-      { k: 'status', judul: 'Status', fmt: (v, r) => `${pill(STATUS, v)}${v === 'diterapkan' ? `<div class="muted small">${r.no_op_toko ? `<span class="mono">${esc(r.no_op_toko)}</span> · ` : ''}${esc(fmtWaktu(r.diterapkan_at))}</div>` : ''}` },
+      { k: 'status', judul: 'Status', fmt: (v, r) => `${pill(STATUS, v)}${v === 'diterapkan' ? `<div class="muted small">${r.no_op_toko ? `<span class="mono">${esc(r.no_op_toko)}</span> · ` : ''}${esc(fmtWaktu(r.diterapkan_at))}</div>`
+        : v === 'minta_batal' ? `<div class="muted small">diminta ${esc(fmtWaktu(r.batal_diminta_at))}${r.batal_diminta_nama ? ` oleh ${esc(r.batal_diminta_nama)}` : ''}</div>`
+          : v === 'dibatalkan' ? `<div class="muted small">${r.no_balik_toko ? `<span class="mono">${esc(r.no_balik_toko)}</span> · ` : ''}${esc(fmtWaktu(r.dibatalkan_at))}</div>` : ''}` },
       { k: 'dibuat_at', judul: 'Dibuat', fmt: (v, r) => `${esc(fmtWaktu(v))}<div class="muted small">${esc(r.dibuat_oleh_nama || '')}</div>` },
     ];
     async function muatDaftar() {
@@ -727,9 +730,25 @@ async function hStok(el) {
         if ((r.dilewati || []).length) info.push(['Dilewati (tidak ada di Daftar Barang toko)', r.dilewati.join(', ')]);
       }
       if (r.status === 'batal') info.push(['Dibatalkan', `${r.batal_oleh_nama || ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
+      if (['minta_batal', 'dibatalkan'].includes(r.status)) {
+        info.push(['Diterapkan di toko', `${fmtWaktu(r.diterapkan_at)}${r.no_op_toko ? ` · dokumen ${r.no_op_toko}` : ''}`]);
+        info.push(['Pembatalan diminta', `${fmtWaktu(r.batal_diminta_at)}${r.batal_diminta_nama ? ` oleh ${r.batal_diminta_nama}` : ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
+        info.push(['Stok dikembalikan di toko', r.status === 'dibatalkan'
+          ? `${fmtWaktu(r.dibatalkan_at)}${r.no_balik_toko ? ` · dokumen pembalik ${r.no_balik_toko}` : ' · tidak ada stok yang diubah'}`
+          : 'Belum: toko memproses dalam ±5 menit bila PC toko menyala & online (Trizone 1.23.28 atau lebih baru)']);
+      }
       const aksi = [{ label: 'Tutup', kelas: 'primary' }];
       if (bolehBuat && r.status === 'dikirim') {
         aksi.unshift({ label: 'Batalkan', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batal(r); } });
+      }
+      if (bolehBuat && r.status === 'diterapkan') {
+        aksi.unshift({ label: 'Batalkan & kembalikan stok', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batal(r); } });
+      }
+      if (bolehBuat && r.status === 'minta_batal') {
+        aksi.unshift({ label: 'Urungkan pembatalan', onClick: async ({ tutup }) => {
+          await rpc('urungkan_batal_opname_kantor', { p_id: r.id });
+          tutup(); toast(`Pembatalan ${r.no_dok} diurungkan.`); muatDaftar();
+        } });
       }
       modal({
         judul: `Opname ${r.no_dok}`, lebar: true, aksi,
@@ -740,13 +759,18 @@ async function hStok(el) {
       });
     }
     function batal(r) {
+      const sudah = r.status === 'diterapkan';
       modal({
         judul: `Batalkan ${r.no_dok}`,
-        isi: `<p style="margin-top:0">Opname yang belum diterapkan toko dibatalkan. Bila toko ternyata sudah menerapkannya, status tetap menjadi Diterapkan.</p>
+        isi: `<p style="margin-top:0">${sudah
+          ? `Opname ini <b>sudah diterapkan</b> di toko ${esc(r.kode_toko)}${r.no_op_toko ? ` (dokumen ${esc(r.no_op_toko)})` : ''}. Bila dibatalkan, toko membalik selisihnya:
+            stok tiap barang dikembalikan sebesar selisih opname ini (+${num(r.minus_qty)} / −${num(r.plus_qty)} Biji), penjualan &amp; mutasi sesudahnya tetap terhitung.
+            Toko memproses dalam ±5 menit bila PC toko menyala &amp; online (perlu Trizone 1.23.28 atau lebih baru). Dokumen tetap tercatat sebagai Dibatalkan.`
+          : 'Opname yang belum diterapkan toko dibatalkan. Bila toko ternyata sudah menerapkannya, status tetap menjadi Diterapkan.'}</p>
           <label class="f">Alasan<input id="okAlasan" placeholder="mis. salah hitung rak 3"></label>`,
-        aksi: [{ label: 'Kembali' }, { label: 'Batalkan opname', kelas: 'danger', onClick: async ({ tutup, el: m }) => {
+        aksi: [{ label: 'Kembali' }, { label: sudah ? 'Batalkan & kembalikan stok' : 'Batalkan opname', kelas: 'danger', onClick: async ({ tutup, el: m }) => {
           await rpc('batal_opname_kantor', { p_id: r.id, p_alasan: $('#okAlasan', m).value });
-          tutup(); toast(`${r.no_dok} dibatalkan.`); muatDaftar();
+          tutup(); toast(sudah ? `${r.no_dok}: permintaan batal dikirim ke toko ${r.kode_toko}.` : `${r.no_dok} dibatalkan.`); muatDaftar();
         } }],
       });
     }

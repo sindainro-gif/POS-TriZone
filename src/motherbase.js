@@ -133,11 +133,13 @@ function createMotherbase({ svc, appVersion = '', demo = false, fetchFn = global
   // Permintaan dari homebase, dicek tiap 5 menit (satu RPC kecil):
   //   * minta  = tombol "Tarik data terbaru": keadaan terkini (penjualan & stok) langsung dikirim;
   //   * opname = stock opname dari kantor: diterapkan ke stok (sekali per dokumen), dilaporkan lewat
-  //     opname_diterapkan, lalu stok terbaru dikirim.
+  //     opname_diterapkan, lalu stok terbaru dikirim;
+  //   * opname_batal = opname kantor yang dibatalkan kantor setelah diterapkan: selisihnya dibalik (sekali per
+  //     dokumen), dilaporkan lewat opname_dibatalkan, lalu stok terbaru dikirim.
   // Tidak pernah melempar: gagal (mis. internet putus) dikembalikan di hasil dan dicoba lagi 5 menit kemudian.
   async function cekPermintaan() {
-    if (demo || !svc.mbConfig().ready) return { minta: false, opname: [] };
-    const out = { minta: false, opname: [] };
+    if (demo || !svc.mbConfig().ready) return { minta: false, opname: [], opnameBatal: [] };
+    const out = { minta: false, opname: [], opnameBatal: [] };
     let cfg;
     let r;
     try {
@@ -165,7 +167,24 @@ function createMotherbase({ svc, appVersion = '', demo = false, fetchFn = global
         out.laporError = err.message; // dilaporkan lagi pada cek berikutnya (tidak diterapkan ulang)
       }
     }
-    if (!out.minta && !hasil.length) return out;
+    const batal = [];
+    for (const d of Array.isArray(r && r.opname_batal) ? r.opname_batal : []) {
+      try {
+        const h = svc.mbCancelKantorOpname(d);
+        batal.push({ id: h.id, no_balik: h.no_balik });
+        out.opnameBatal.push(h);
+      } catch (err) {
+        out.opnameBatalError = `${d && d.no_dok}: ${err.message}`;
+      }
+    }
+    if (batal.length) {
+      try {
+        await rpc(cfg, 'opname_dibatalkan', { kode_toko: cfg.kode_toko, kunci: cfg.kunci, hasil: batal });
+      } catch (err) {
+        out.laporBatalError = err.message; // dilaporkan lagi pada cek berikutnya (tidak dibalik ulang)
+      }
+    }
+    if (!out.minta && !hasil.length && !batal.length) return out;
     try {
       out.kirim = await kirim({ force: true });
     } catch (err) {

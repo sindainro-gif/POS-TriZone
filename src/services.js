@@ -2105,6 +2105,39 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     });
   }
 
+  // Opname dari kantor dibatalkan setelah diterapkan: selisih dokumen OP-nya dibalik persis lewat OP baru
+  // (stok berubah −selisih), jadi penjualan / mutasi sesudah opname tetap terhitung.
+  // Satu kali per dokumen kantor: bila sudah pernah dibalik, hasil lama dikembalikan.
+  function mbCancelKantorOpname({ id, no_dok } = {}) {
+    const kantorId = Number(id);
+    if (!Number.isInteger(kantorId) || kantorId <= 0) fail('Pembatalan opname kantor tanpa id.');
+    const no = String(no_dok || `OPK-${kantorId}`);
+    return db.tx(() => {
+      const ada = db.get('SELECT * FROM mb_opname_kantor WHERE kantor_id = ?', [kantorId]);
+      if (ada && ada.cancelled_at) return { id: kantorId, no_dok: ada.no_dok, no_balik: ada.cancel_doc_no || null, baru: false };
+      let balik = null;
+      const asal = ada && ada.doc_no ? db.get('SELECT * FROM stock_opname_docs WHERE doc_no = ?', [ada.doc_no]) : null;
+      if (asal) {
+        // Fisik = stok sekarang − selisih opname asal (tanpa patokan): stok berubah −selisih persis, dan kantor
+        // memakai angka fisik ini sebagai patokan stok baru (stok seharusnya tetap sama dengan stok toko).
+        const col = ZONE_COL[asal.zone];
+        const items = db.all('SELECT sku, diff FROM stock_opname_items WHERE doc_id = ? AND diff <> 0 ORDER BY id', [asal.id])
+          .filter((t) => getProduct(t.sku))
+          .map((t) => ({ sku: t.sku, counted: Number((db.get(`SELECT ${col} AS q FROM inventory WHERE sku = ?`, [t.sku]) || {}).q || 0) - t.diff }));
+        if (items.length) {
+          balik = createOpname({ zone: asal.zone, notes: `Batal opname kantor ${no} (${asal.doc_no})`.slice(0, 200), items });
+        }
+      }
+      const now = localNow();
+      if (ada) db.run('UPDATE mb_opname_kantor SET cancel_doc_no = ?, cancelled_at = ? WHERE kantor_id = ?', [balik ? balik.doc_no : null, now, kantorId]);
+      else {
+        db.run('INSERT INTO mb_opname_kantor(kantor_id, no_dok, doc_no, skipped, applied_at, cancel_doc_no, cancelled_at) VALUES(?, ?, NULL, ?, ?, NULL, ?)',
+          [kantorId, no, '[]', now, now]);
+      }
+      return { id: kantorId, no_dok: no, no_balik: balik ? balik.doc_no : null, baru: true };
+    });
+  }
+
   function mbApplyMaster({ produk = [], server_at } = {}) {
     const out = { baru: 0, diubah: 0, sama: 0, dilewati: [] };
     db.tx(() => {
@@ -2208,7 +2241,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
 
   return {
     ensureShiftUid, shiftData, masterLocked,
-    mbConfig, mbSaveConfig, mbStatus, mbShiftSent, mbState, mbSetState, mbQueueHistory, mbBatch, mbAck, mbApplyMaster, mbMasterSince, mbApplyKantorOpname,
+    mbConfig, mbSaveConfig, mbStatus, mbShiftSent, mbState, mbSetState, mbQueueHistory, mbBatch, mbAck, mbApplyMaster, mbMasterSince, mbApplyKantorOpname, mbCancelKantorOpname,
     needsSetup, listUsers, saveUser, deleteUser, authCache, verifyLogin,
     listLabelDesigns, getLabelDesign, saveLabelDesign, deleteLabelDesign, setDefaultLabelDesign, labelItemsFromReception,
     meta, getSettings, saveSettings,

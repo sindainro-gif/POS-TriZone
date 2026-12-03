@@ -451,7 +451,7 @@ const REMOTE_BLOCKED = new Set([
   'archiveShift', 'pruneShiftHistory', 'checkout', 'shiftData', 'createOrder', 'completeOrder', 'addOrderDeposit',
   // Mother base: kunci toko & antrean kiriman hanya di PC pemilik database (mbStatus boleh, tanpa rahasia)
   'mbConfig', 'mbSaveConfig', 'mbState', 'mbSetState', 'mbQueueHistory', 'mbBatch', 'mbAck', 'mbApplyMaster', 'mbMasterSince',
-  'mbApplyKantorOpname',
+  'mbApplyKantorOpname', 'mbCancelKantorOpname',
 ]);
 
 function serverCall(method, args) {

@@ -368,6 +368,35 @@ function fileAccurate() {
     await page.waitForFunction(() => /update terakhir toko/.test(document.querySelector('#okStokPer').textContent));
     ok('opname dari kantor: tarik stok, template per kategori (stok Coly & isi), upload (kode salah ditahan), kirim, toko menerapkan dengan patokan, review SO otomatis, kirim ulang ditolak, stok per jam yang dipilih');
 
+    // Batalkan opname kantor yang sudah diterapkan → toko mengembalikan stok
+    const gudangSebelumBatal = pTrp('PLJ-002').warehouse_stock;
+    await page.waitForSelector('#okDaftar tr.klik');
+    await page.click('#okDaftar tr.klik:has-text("Gudang Utama")');
+    await page.waitForSelector('.modal');
+    await page.click('.modal-kaki button:has-text("Batalkan & kembalikan stok")');
+    await page.waitForSelector('#okAlasan');
+    assert.match(await page.textContent('.modal'), /sudah diterapkan[\s\S]*dikembalikan/);
+    await page.fill('#okAlasan', 'Salah hitung gudang');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/permintaan batal dikirim ke toko TRP/);
+    assert.deepStrictEqual((await db("select status, batal_alasan from opname_kantor where kode_toko = 'TRP' and zona = 'warehouse'"))[0], { status: 'minta_batal', batal_alasan: 'Salah hitung gudang' });
+    await page.waitForFunction(() => /Menunggu toko membatalkan/.test(document.querySelector('#okDaftar').textContent));
+    const jawabBatal = await trp.mb.cekPermintaan();
+    assert.strictEqual(jawabBatal.opnameBatal.length, 1, JSON.stringify(jawabBatal));
+    assert.strictEqual(pTrp('PLJ-002').warehouse_stock, gudangSebelumBatal - 1, 'selisih +1 dibalik');
+    const dibatalkanOpk = (await db("select status, no_balik_toko from opname_kantor where kode_toko = 'TRP' and zona = 'warehouse'"))[0];
+    assert.strictEqual(dibatalkanOpk.status, 'dibatalkan');
+    assert.match(dibatalkanOpk.no_balik_toko, /^OP-/);
+    await page.selectOption('#okStatus', 'dibatalkan');
+    await page.waitForFunction(() => /Dibatalkan, stok dikembalikan/.test(document.querySelector('#okDaftar').textContent));
+    await page.click('#okDaftar tr.klik');
+    await page.waitForSelector('.modal');
+    assert.match(await page.textContent('.modal'), /Stok dikembalikan di toko[\s\S]*dokumen pembalik OP-/);
+    await shot('03e2-opname-kantor-dibatalkan');
+    await page.click('.modal .tutup');
+    await page.selectOption('#okStatus', '');
+    ok('opname dari kantor: yang sudah diterapkan bisa dibatalkan, toko mengembalikan stok (selisih dibalik), status & dokumen pembalik tercatat');
+
     // Laporan → Stok (satu toko per zona; semua toko ringkasan + per toko)
     await buka('laporan');
     await page.waitForFunction(() => document.querySelectorAll('#skToko option').length > 1);

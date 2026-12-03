@@ -85,7 +85,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -917,6 +917,48 @@ function fileAccurate() {
   assert.strictEqual(sebagai(STRP, 'select count(*) from public.laporan_stok_lambat(1, null, 1000)'), sebagai(ADMIN, "select count(*) from public.laporan_stok_lambat(1, 'TRP', 1000)"));
   assert.strictEqual(JSON.parse(sebagai(STRP, 'select public.saya()')).peran, 'staf_toko');
   ok('staf toko: penjualan / shift / pembatalan / pesanan tertutup (pemilik toko tetap bisa), stok-mutasi-penerimaan-retur tokonya, Mutasi Item tanpa kolom Penjualan (digabung ke Barang Keluar), stok lambat, toko lain ditolak');
+
+  // ---------------------------------------------------------------- Batalkan opname kantor yang sudah diterapkan
+  const idOpk = dibuat[0].id;
+  const statusOpk = () => q(`select status from opname_kantor where id = ${idOpk}`);
+  assert.strictEqual(statusOpk(), 'diterapkan');
+  assert.throws(() => sebagai(PTRP, `select public.batal_opname_kantor(${idOpk}, 'salah hitung')`), /hanya owner dan admin kantor/);
+  assert.throws(() => sebagai(STRP, `select public.batal_opname_kantor(${idOpk}, 'salah hitung')`), /hanya owner dan admin kantor/);
+  sebagai(OWNER, `select public.batal_opname_kantor(${idOpk}, 'Hitungan salah rak')`);
+  assert.strictEqual(statusOpk(), 'minta_batal');
+  assert.throws(() => sebagai(OWNER, `select public.batal_opname_kantor(${idOpk}, 'Hitungan salah rak')`), /menunggu toko/);
+  assert.deepStrictEqual(cek({ kode_toko: 'TRP', kunci }).opname_batal.map((x) => [x.id, x.no_dok]), [[idOpk, dibuat[0].no_dok]]);
+  assert.strictEqual(cek({ kode_toko: 'TRP', kunci }).opname.length, 0);
+  // Urungkan selama toko belum memproses, lalu minta lagi
+  sebagai(ADMIN, `select public.urungkan_batal_opname_kantor(${idOpk})`);
+  assert.strictEqual(statusOpk(), 'diterapkan');
+  assert.throws(() => sebagai(ADMIN, `select public.urungkan_batal_opname_kantor(${idOpk})`), /belum diproses toko/);
+  sebagai(ADMIN, `select public.batal_opname_kantor(${idOpk}, 'Hitungan salah rak')`);
+  // Selama menunggu, opname kantor baru untuk barang yang sama ditahan
+  const perBaru = q("select to_char(max(per_waktu) at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS') from stok_toko where kode_toko = 'TRP'");
+  assert.throws(() => buatOpk(OWNER, [{ zona: 'floor', stok_per: perBaru, baris: [{ sku: 'UJ-KESET', patokan: 1, fisik: 1 }] }]), /masih menunggu toko/);
+  // Toko memproses: selisih (−3 Keset) dibalik, dilaporkan, stok dikirim
+  const kesetSebelumBatal = T.getProduct('UJ-KESET').floor_stock;
+  tidur(1100);
+  jawab = await mb.cekPermintaan();
+  assert.strictEqual(jawab.opnameBatal.length, 1, JSON.stringify(jawab));
+  assert.strictEqual(T.getProduct('UJ-KESET').floor_stock, kesetSebelumBatal + 3);
+  const btl = q(`select o.status || '|' || o.no_balik_toko || '|' || r.status || '|' || r.catatan || '|' || (r.direview_oleh = '${ADMIN}') || '|' || (o.dibatalkan_at is not null)
+                 from opname_kantor o join stok_opname_review r on r.kode_toko = o.kode_toko and r.no_op = o.no_balik_toko where o.id = ${idOpk}`).split('|');
+  assert.deepStrictEqual([btl[0], btl[2], btl[3], btl[4], btl[5]], ['dibatalkan', 'DISETUJUI', `Pembatalan opname dari kantor ${dibuat[0].no_dok}`, 'true', 'true']);
+  assert.match(btl[1], /^OP-/);
+  assert.strictEqual(cek({ kode_toko: 'TRP', kunci }).opname_batal.length, 0);
+  assert.deepStrictEqual(sebagai(ADMIN, `select status || '|' || batal_alasan || '|' || no_balik_toko || '|' || (dibatalkan_at is not null) from public.laporan_opname_kantor() where id = ${idOpk}`).split('|'),
+    ['dibatalkan', 'Hitungan salah rak', btl[1], 'true']);
+  // Stok seharusnya mother base tetap sama dengan stok Trizone
+  const harusKeset = q("select stok_seharusnya from v_stok_seharusnya where kode_toko = 'TRP' and sku = 'UJ-KESET' and zona = 'floor'");
+  assert.strictEqual(Number(harusKeset), T.getProduct('UJ-KESET').floor_stock);
+  // Laporan ulang (mis. jaringan putus) tidak dobel; anon tanpa kunci ditolak
+  jawab = await mb.cekPermintaan();
+  assert.strictEqual(T.getProduct('UJ-KESET').floor_stock, kesetSebelumBatal + 3);
+  assert.throws(() => q(`set role anon; select public.opname_dibatalkan(${lit({ kode_toko: 'TRP', kunci: 'salah', hasil: [{ id: idOpk }] })})`), /kunci toko salah/);
+  assert.throws(() => sebagai(ADMIN, `select public.opname_dibatalkan(${lit({ kode_toko: 'TRP', kunci, hasil: [] })})`), /permission denied/);
+  ok('batal opname kantor yang sudah diterapkan: hanya owner & admin, menunggu toko (bisa diurungkan), toko membalik selisih, review OP pembalik otomatis, stok seharusnya = Trizone, tidak dobel, hak akses');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

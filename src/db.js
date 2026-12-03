@@ -342,6 +342,8 @@ const ADDED_COLUMNS = [['inventory', 'sold_out_at', 'DATETIME'], ['stock_transfe
     [t, 'cancelled_by', 'TEXT'], [t, 'cancel_approved_by', 'TEXT']]),
   // Penerimaan: received_at = tanggal barang diterima (diisi di form), entered_at = waktu dicatat di aplikasi
   ['stock_receptions', 'entered_at', 'DATETIME'],
+  // Opname dari kantor yang dibatalkan setelah diterapkan: nomor OP pembalik di toko & waktunya
+  ['mb_opname_kantor', 'cancel_doc_no', 'TEXT'], ['mb_opname_kantor', 'cancelled_at', 'DATETIME'],
   // Retur Barang (dokumen RB- ke Supplier): nama supplier & nomor tag karung (ref_no)
   ['stock_transfer_docs', 'supplier_name', 'TEXT'], ['stock_transfer_docs', 'ref_no', 'TEXT'],
   // Retur: barang yang stok asalnya tidak cukup (JSON: sku, name, stock, qty, short)

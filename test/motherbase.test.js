@@ -18,7 +18,7 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
 // Mother base palsu: mencatat kiriman, membalas seperti RPC terima_data / ambil_master
 function fakeMotherbase() {
   const fm = { calls: [], down: false, kunci: 'kunci-rahasia', master: [], rejectShifts: false,
-    permintaan: { minta: false, opname: [] }, diterapkan: [], ackDown: false };
+    permintaan: { minta: false, opname: [] }, diterapkan: [], dibatalkan: [], ackDown: false };
   fm.fetch = async (url, opt) => {
     if (fm.down) { const e = new TypeError('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; }
     const fn = url.split('/rpc/')[1];
@@ -38,6 +38,11 @@ function fakeMotherbase() {
       if (fm.ackDown) return reply(503, { message: 'sedang pemeliharaan' });
       fm.diterapkan.push(...p.hasil);
       return reply(200, { ok: true, diterapkan: p.hasil.length });
+    }
+    if (fn === 'opname_dibatalkan') {
+      if (fm.ackDown) return reply(503, { message: 'sedang pemeliharaan' });
+      fm.dibatalkan.push(...p.hasil);
+      return reply(200, { ok: true, dibatalkan: p.hasil.length });
     }
     if (fn === 'ambil_master') return reply(200, { kode_toko: p.kode_toko, server_at: '2026-11-16T10:00:00Z', produk: p.sejak && p.sejak > '2900' ? [] : fm.master });
     return reply(404, { message: 'not found' });
@@ -360,6 +365,53 @@ function fakeMotherbase() {
     await mb.cekPermintaan();
     assert.deepStrictEqual(fm.diterapkan, [{ id: 8, no_op: null, dilewati: ['X-9'] }]);
     assert.strictEqual(db.get('SELECT COUNT(*) AS n FROM stock_opname_docs').n, docsAwal + 1);
+    fm.permintaan.opname = [];
+  });
+
+  await t('opname kantor dibatalkan setelah diterapkan: selisih dibalik (penjualan sesudahnya tetap), sekali saja, tanpa OP / belum pernah diterapkan, dilaporkan & stok dikirim', async () => {
+    const op7 = db.get("SELECT doc_no FROM mb_opname_kantor WHERE kantor_id = 7").doc_no;
+    const sebelum = svc.getProduct('B-2').floor_stock; // = awal − 4 (opname −3 dan jual 1)
+    db.run("UPDATE inventory SET floor_stock = floor_stock - 2 WHERE sku = 'B-2'"); // jual 2 lagi setelah opname
+    const docsAwal = db.get('SELECT COUNT(*) AS n FROM stock_opname_docs').n;
+    fm.permintaan.opname_batal = [{ id: 7, no_dok: 'OPK-20261122-001', no_op: op7 }];
+    fm.calls.length = 0;
+    let r = await mb.cekPermintaan();
+    assert.strictEqual(svc.getProduct('B-2').floor_stock, sebelum - 2 + 3, 'selisih opname (−3) dibalik, penjualan sesudahnya tetap');
+    const balik = db.get('SELECT * FROM stock_opname_docs ORDER BY id DESC LIMIT 1');
+    assert.match(balik.notes, new RegExp(`^Batal opname kantor OPK-20261122-001 \\(${op7}\\)$`));
+    assert.strictEqual(balik.zone, 'floor');
+    assert.strictEqual(db.get('SELECT COUNT(*) AS n FROM stock_opname_docs').n, docsAwal + 1);
+    assert.deepStrictEqual(fm.dibatalkan, [{ id: 7, no_balik: balik.doc_no }]);
+    assert.deepStrictEqual(fm.calls.map((c) => c.fn), ['cek_permintaan', 'opname_dibatalkan', 'terima_data']);
+    assert.ok(fm.calls[2].p.dokumen.opnames.some((d) => d.doc_no === balik.doc_no), 'dokumen OP pembalik langsung dikirim ke kantor');
+    assert.strictEqual(r.opnameBatal[0].baru, true);
+
+    // Laporan gagal → diulang tanpa membalik lagi
+    fm.ackDown = true;
+    r = await mb.cekPermintaan();
+    assert.match(r.laporBatalError, /HTTP 503/);
+    fm.ackDown = false;
+    fm.dibatalkan.length = 0;
+    r = await mb.cekPermintaan();
+    assert.strictEqual(svc.getProduct('B-2').floor_stock, sebelum + 1);
+    assert.strictEqual(db.get('SELECT COUNT(*) AS n FROM stock_opname_docs').n, docsAwal + 1);
+    assert.deepStrictEqual(fm.dibatalkan, [{ id: 7, no_balik: balik.doc_no }]);
+    assert.strictEqual(r.opnameBatal[0].baru, false);
+
+    // Opname tanpa barang dikenal (tanpa OP) dan opname yang belum pernah diterapkan toko ini: dicatat, stok tidak berubah
+    fm.permintaan.opname_batal = [{ id: 8, no_dok: 'OPK-20261122-002', no_op: null }, { id: 99, no_dok: 'OPK-20261122-099', no_op: 'OP-X' }];
+    fm.dibatalkan.length = 0;
+    const stokLain = svc.getProduct('B-2').floor_stock;
+    await mb.cekPermintaan();
+    assert.deepStrictEqual(fm.dibatalkan, [{ id: 8, no_balik: null }, { id: 99, no_balik: null }]);
+    assert.strictEqual(svc.getProduct('B-2').floor_stock, stokLain);
+    assert.strictEqual(db.get('SELECT COUNT(*) AS n FROM stock_opname_docs').n, docsAwal + 1);
+    // Opname 99 yang datang belakangan tidak diterapkan lagi (sudah tercatat dibatalkan)
+    fm.permintaan.opname_batal = [];
+    fm.permintaan.opname = [{ id: 99, no_dok: 'OPK-20261122-099', zona: 'floor', stok_per: '2026-11-22 09:00:00', baris: [{ sku: 'B-2', patokan: 10, fisik: 0 }] }];
+    fm.diterapkan.length = 0;
+    await mb.cekPermintaan();
+    assert.strictEqual(svc.getProduct('B-2').floor_stock, stokLain);
     fm.permintaan.opname = [];
   });
 
