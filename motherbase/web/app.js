@@ -756,19 +756,13 @@ async function hStok(el) {
     // ---- buat opname
     let data = null; // { kode, produk: Map(sku → { sku, nama, merk, kategori, harga_jual, satuan_masuk, isi, display, gudang, bs, shopee }), per }
     // Pilihan "Stok per": terbaru, atau update terakhir tiap hari (dari riwayat stok 7 hari)
-    const hariWib = (t) => new Date(t).toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
-    const jamWib = (t) => new Date(t).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
     async function muatPilihanWaktu() {
       const kode = f.toko;
       const sel = $('#okWaktu', isi);
-      const waktu = kode ? await q(sb.from('toko_snapshot_waktu').select('per_waktu').eq('kode_toko', kode).order('per_waktu', { ascending: false }).limit(1000)) : [];
+      const opsi = await pilihanStokPer(kode);
       if (kode !== f.toko || !sel.isConnected) return;
-      const perHari = new Map(); // tanggal WIB → update terakhir hari itu (daftar sudah urut terbaru dulu)
-      for (const w of waktu) { const h = MbOpnameKantor.teksWib(w.per_waktu).slice(0, 10); if (!perHari.has(h)) perHari.set(h, w.per_waktu); }
-      const hari = [...perHari.values()].slice(waktu.length ? 1 : 0); // update terakhir hari ini = Stok terbaru
-      sel.innerHTML = `<option value="">Stok terbaru${waktu.length ? ` (update ${esc(hariWib(waktu[0].per_waktu))} ${esc(jamWib(waktu[0].per_waktu))})` : ''}</option>${hari
-        .map((t) => `<option value="${esc(t)}">${esc(hariWib(t))} · update terakhir ${esc(jamWib(t))}</option>`).join('')}`;
-      if (!hari.includes(f.waktu)) f.waktu = '';
+      sel.innerHTML = opsi.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+      if (!opsi.some(([v]) => v === f.waktu)) f.waktu = '';
       sel.value = f.waktu;
     }
     async function muatStok() {
@@ -1050,6 +1044,19 @@ async function hStok(el) {
 }
 
 // ---------------------------------------------------------------- Laporan (unduh Excel)
+// Pilihan "Stok per" untuk satu toko: stok terbaru, atau update terakhir tiap hari (riwayat stok 7 hari).
+// Hasil: [[nilai, label]]; nilai '' = terbaru, selain itu waktu snapshot (ISO).
+const hariWib = (t) => new Date(t).toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
+const jamWib = (t) => new Date(t).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
+async function pilihanStokPer(kode) {
+  const waktu = kode ? await q(sb.from('toko_snapshot_waktu').select('per_waktu').eq('kode_toko', kode).order('per_waktu', { ascending: false }).limit(1000)) : [];
+  const perHari = new Map(); // tanggal WIB → update terakhir hari itu (daftar sudah urut terbaru dulu)
+  for (const w of waktu) { const h = MbOpnameKantor.teksWib(w.per_waktu).slice(0, 10); if (!perHari.has(h)) perHari.set(h, w.per_waktu); }
+  const hari = [...perHari.values()].slice(waktu.length ? 1 : 0); // update terakhir hari ini = Stok terbaru
+  return [['', `Stok terbaru${waktu.length ? ` (update ${hariWib(waktu[0].per_waktu)} ${jamWib(waktu[0].per_waktu)})` : ''}`],
+    ...hari.map((t) => [t, `${hariWib(t)} · update terakhir ${jamWib(t)}`])];
+}
+
 const GUDANG_LAPORAN = [['', 'Semua zona'], ['floor', 'Display Toko'], ['warehouse', 'Gudang Utama'], ['damaged', 'Gudang BS'], ['shopee', 'Gudang Shopee']];
 const KOLOM_MUTASI = [['kode', 'Kode Item'], ['nama', 'Nama Item'], ['satuan', 'Satuan'], ['awal', 'Awal'], ['masuk', 'Masuk'], ['penjualan', 'Penjualan'], ['keluar', 'Barang Keluar'], ['akhir', 'Akhir']];
 const ANGKA_MUTASI = ['awal', 'masuk', 'penjualan', 'keluar', 'akhir'];
@@ -1057,6 +1064,7 @@ const ANGKA_MUTASI = ['awal', 'masuk', 'penjualan', 'keluar', 'akhir'];
 async function hLaporan(el) {
   const f = S.laporanMutasi || (S.laporanMutasi = { toko: S.toko.length === 1 ? S.toko[0].kode : '', zona: '', dari: `${hariIni().slice(0, 8)}01`, sampai: hariIni() });
   el.innerHTML = `${head('Laporan', 'Pilih laporan, atur toko & periode, lalu unduh dalam Excel.')}
+    <div class="card" id="skKartu" style="margin-bottom:14px"></div>
     <div class="card"><div class="card-head"><div><h2>Mutasi Item</h2>
       <div class="muted small">${isStafToko() ? 'Stok awal, masuk, barang keluar (termasuk yang terjual), dan akhir tiap barang (Biji) dalam periode.'
     : `Stok awal, masuk, penjualan, barang keluar, dan akhir tiap barang (Biji) dalam periode, seperti laporan mutasi item Accurate.
@@ -1076,6 +1084,7 @@ async function hLaporan(el) {
     kartuOmzetToko($('#loKartu', el));
     kartuPenjualanTokoItem($('#lpKartu', el));
   }
+  kartuStok($('#skKartu', el));
   kartuPenerimaan($('#ptKartu', el));
   kartuRetur($('#rbKartu', el));
   const isi = $('#lmIsi', el);
@@ -1356,6 +1365,145 @@ function kartuRetur(kartu) {
     X.utils.book_append_sheet(wb, rincian, 'Rincian');
     X.utils.book_append_sheet(wb, perDok, 'Per Dokumen');
     X.writeFile(wb, `Retur_Barang_${f.toko || 'Semua'}_${f.dari}_${f.sampai}.xlsx`);
+  }));
+}
+
+// Stok: stok terbaru (atau update terakhir suatu hari, satu toko) per barang & zona, tanpa harga
+const ZONA_STOK = [['display', 'Display', 'floor'], ['gudang', 'Gudang Utama', 'warehouse'], ['bs', 'Gudang BS', 'damaged'], ['shopee', 'Gudang Shopee', 'shopee']];
+function kartuStok(kartu) {
+  const f = S.laporanStok || (S.laporanStok = { toko: S.toko.length === 1 ? S.toko[0].kode : '', waktu: '', zona: '', kategori: '', ada: true });
+  kartu.innerHTML = `<div class="card-head"><div><h2>Stok</h2>
+      <div class="muted small">Stok tiap barang per gudang (Biji, dan Coly untuk barang bersatuan Coly) dari kiriman toko. Pilih satu toko untuk melihat stok
+      <b>update terakhir hari sebelumnya</b> (riwayat 7 hari). Semua toko = stok terbaru tiap toko; Excel berisi ringkasan semua toko dan rincian per toko.</div></div></div>
+    <div class="row" style="flex-wrap:wrap">${pilihToko('skToko', f.toko)}
+      <select id="skWaktu" aria-label="Stok per"><option value="">Stok terbaru</option></select>
+      <select id="skZona" aria-label="Gudang">${GUDANG_LAPORAN.map(([v, l]) => `<option value="${v}" ${v === f.zona ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <select id="skKategori" aria-label="Kategori"><option value="">Semua kategori</option></select>
+      <label class="row small" style="gap:6px"><input type="checkbox" id="skAda" ${f.ada ? 'checked' : ''}>Hanya yang ada stok</label>
+      <button class="btn sm" id="skLihat">Lihat</button><button class="btn sm primary" id="skUnduh">Unduh Excel</button></div>
+    <div id="skIsi" style="margin-top:12px"></div>`;
+  const isi = $('#skIsi', kartu);
+  rpc('pilihan_filter_stok', { p_kode_toko: null }).then((p) => {
+    const ada = new Map(p.kategori.map((k) => [String(k).toUpperCase(), k]));
+    if (f.kategori && !ada.has(f.kategori.toUpperCase())) f.kategori = '';
+    $('#skKategori', kartu).innerHTML = `<option value="">Semua kategori</option>${[...ada.values()].map((k) =>
+      `<option value="${esc(k)}" ${k.toUpperCase() === f.kategori.toUpperCase() ? 'selected' : ''}>${esc(k)}</option>`).join('')}`;
+  }).catch(() => {});
+  async function muatWaktu() {
+    const sel = $('#skWaktu', kartu);
+    sel.disabled = !f.toko;
+    if (!f.toko) { sel.innerHTML = '<option value="">Stok terbaru tiap toko</option>'; f.waktu = ''; return; }
+    const kode = f.toko;
+    const opsi = await pilihanStokPer(kode).catch(() => [['', 'Stok terbaru']]);
+    if (kode !== f.toko || !sel.isConnected) return;
+    sel.innerHTML = opsi.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+    if (!opsi.some(([v]) => v === f.waktu)) f.waktu = '';
+    sel.value = f.waktu;
+  }
+  $('#skToko', kartu).addEventListener('change', (e) => { f.toko = e.target.value; f.waktu = ''; muatWaktu(); });
+  muatWaktu();
+
+  const zonaDipilih = () => (f.zona ? ZONA_STOK.filter(([, , z]) => z === f.zona) : ZONA_STOK);
+  const labelZona = () => (GUDANG_LAPORAN.find(([v]) => v === f.zona) || GUDANG_LAPORAN[0])[1];
+  // Satu toko → { kode, per, baris: [{ sku, nama, kategori, isi, display, gudang, bs, shopee, total }] } sesuai filter
+  async function ambilToko(kode, waktu) {
+    const r = await rpc('stok_toko_per', { p_kode_toko: kode, p_waktu: waktu || null });
+    const zona = zonaDipilih();
+    const baris = (r.baris || []).map((b) => {
+      const x = { ...b, isi: Number(b.isi) || 1 };
+      for (const [k] of ZONA_STOK) x[k] = Number(b[k]) || 0;
+      x.total = zona.reduce((a, [k]) => a + x[k], 0);
+      return x;
+    }).filter((b) => (!f.kategori || String(b.kategori || '').toUpperCase() === f.kategori.toUpperCase()) && (!f.ada || b.total !== 0));
+    return { kode, per: r.per_waktu, baris };
+  }
+  function baca() {
+    Object.assign(f, { toko: $('#skToko', kartu).value, waktu: f.toko ? $('#skWaktu', kartu).value : '', zona: $('#skZona', kartu).value,
+      kategori: $('#skKategori', kartu).value, ada: $('#skAda', kartu).checked });
+  }
+  const tokoDipilih = () => (f.toko ? [f.toko] : S.toko.filter((t) => t.aktif).map((t) => t.kode));
+  const kolomAngka = () => [...zonaDipilih().map(([k, l]) => [k, l]), ['total', 'Total (Biji)']];
+  const jumlah = (baris) => Object.fromEntries(kolomAngka().map(([k]) => [k, baris.reduce((a, b) => a + b[k], 0)]));
+  const keterangan = (per) => [labelZona(), f.kategori || 'Semua kategori', f.ada ? 'hanya yang ada stok' : 'termasuk stok 0',
+    per ? `stok per ${fmtWaktu(per)}` : 'belum ada data stok'].join(' · ');
+
+  $('#skLihat', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    baca();
+    isi.innerHTML = '<div class="kosong">Memuat…</div>';
+    if (f.toko) {
+      const r = await ambilToko(f.toko, f.waktu);
+      const t = jumlah(r.baris);
+      const tampil = r.baris.slice(0, BATAS_LAYAR_TERIMA);
+      isi.innerHTML = `<div class="muted small" id="skRingkas" style="margin-bottom:8px">${esc(f.toko)} · ${esc(namaToko(f.toko))} · ${esc(keterangan(r.per))} ·
+          ${num(r.baris.length)} barang${r.baris.length > tampil.length ? ` · layar menampilkan ${num(tampil.length)} pertama, semua ada di Excel` : ''}</div>
+        ${tabel([{ k: 'sku', judul: 'Kode Item', fmt: (v) => `<span class="mono">${esc(v || '')}</span>` }, { k: 'nama', judul: 'Nama Item', fmt: (v, b) => (b.sku ? esc(v || '') : '<b>Total</b>') },
+          { k: 'kategori', judul: 'Kategori', fmt: (v) => esc(v || '') },
+          ...kolomAngka().map(([k, judul]) => ({ k, judul, num: true, fmt: (v, b) => (b.sku && k !== 'total' ? num(v) : `<b>${num(v)}</b>`) })),
+          { k: 'coly', judul: 'Total (Coly)', fmt: (v, b) => (b.sku ? esc(MbOpnameKantor.teksColy(b.total, b.isi)) : '') }],
+        [...tampil, ...(tampil.length ? [{ ...t }] : [])], { kosong: r.per ? 'Tidak ada barang yang cocok dengan filter.' : 'Belum ada data stok dari toko ini.' })}`;
+      return;
+    }
+    const semua = await Promise.all(tokoDipilih().map((k) => ambilToko(k, null)));
+    const rows = semua.map((r) => ({ kode_toko: r.kode, barang: r.baris.length, per: r.per, ...jumlah(r.baris) }));
+    const tot = { barang: rows.reduce((a, r) => a + r.barang, 0), ...Object.fromEntries(kolomAngka().map(([k]) => [k, rows.reduce((a, r) => a + r[k], 0)])) };
+    isi.innerHTML = `<div class="muted small" id="skRingkas" style="margin-bottom:8px">Semua toko · ${esc(keterangan(null).replace(/ · belum ada data stok$/, ''))} · stok terbaru tiap toko</div>
+      ${tabel([{ k: 'kode_toko', judul: 'Toko', fmt: (v) => (v ? `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>` : '<b>Total</b>') },
+        { k: 'barang', judul: 'Barang', num: true, fmt: (v) => num(v) },
+        ...kolomAngka().map(([k, judul]) => ({ k, judul, num: true, fmt: (v, r) => (r.kode_toko && k !== 'total' ? num(v) : `<b>${num(v)}</b>`) })),
+        { k: 'per', judul: 'Stok per', fmt: (v, r) => (r.kode_toko ? esc(v ? fmtWaktu(v) : 'belum ada data') : '') }],
+      [...rows, tot])}`;
+  }));
+
+  $('#skUnduh', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    baca();
+    const semua = await Promise.all(tokoDipilih().map((k) => ambilToko(k, f.toko ? f.waktu : null)));
+    if (!semua.some((r) => r.baris.length)) { toast('Tidak ada data stok yang cocok dengan filter.', 'bad'); return; }
+    let X = XLSX;
+    try { X = await muatXlsxGaya(); } catch (_) { /* tanpa gaya: isi tetap lengkap */ }
+    const gaya = (ws, barisJudul, barisTotal, nKolom, kolomAngkaMulai) => {
+      for (let rr = barisJudul + 1; rr <= barisTotal; rr++) {
+        for (let c = kolomAngkaMulai; c < nKolom; c++) { const a = X.utils.encode_cell({ r: rr, c }); if (ws[a] && typeof ws[a].v === 'number') ws[a].z = '#,##0'; }
+      }
+      if (X === XLSX) return;
+      ws.A1.s = { font: { bold: true } };
+      for (let c = 0; c < nKolom; c++) {
+        for (const rr of [barisJudul, barisTotal]) { const a = X.utils.encode_cell({ r: rr, c }); if (ws[a]) ws[a].s = { font: { bold: true }, ...(ws[a].z ? { numFmt: ws[a].z } : {}) }; }
+      }
+    };
+    const wb = X.utils.book_new();
+    const ada = semua.filter((r) => r.baris.length);
+    if (!f.toko) {
+      // Ringkasan: total per barang per toko
+      const tokoAda = ada.map((r) => r.kode);
+      const per = new Map();
+      for (const r of ada) for (const b of r.baris) {
+        if (!per.has(b.sku)) per.set(b.sku, { sku: b.sku, nama: b.nama, kategori: b.kategori, toko: {} });
+        per.get(b.sku).toko[r.kode] = b.total;
+      }
+      const daftar = [...per.values()].sort((a, b) => String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
+      const isiBaris = daftar.map((x) => [x.sku, x.nama || '', x.kategori || '', ...tokoAda.map((k) => x.toko[k] || 0), tokoAda.reduce((a, k) => a + (x.toko[k] || 0), 0)]);
+      const total = ['Total', '', '', ...tokoAda.map((k, i) => isiBaris.reduce((a, r) => a + r[3 + i], 0)), isiBaris.reduce((a, r) => a + r[r.length - 1], 0)];
+      const aoa = [['Laporan Stok — Semua Toko'], ['Filter', `${keterangan(null).replace(/ · belum ada data stok$/, '')} · stok terbaru tiap toko`], [],
+        ['Kode Item', 'Nama Item', 'Kategori', ...tokoAda.map((k) => namaToko(k)), 'Total (Biji)'], ...isiBaris, total];
+      const ws = X.utils.aoa_to_sheet(aoa);
+      gaya(ws, 3, aoa.length - 1, 4 + tokoAda.length, 3);
+      ws['!cols'] = [{ wch: 14 }, { wch: 40 }, { wch: 12 }, ...tokoAda.map(() => ({ wch: 11 })), { wch: 12 }];
+      X.utils.book_append_sheet(wb, ws, 'Semua Toko');
+    }
+    for (const r of ada) {
+      const ka = kolomAngka();
+      const t = jumlah(r.baris);
+      const aoa = [[`Laporan Stok — ${r.kode} · ${namaToko(r.kode)}`], ['Filter', keterangan(r.per)], [],
+        ['Kode Item', 'Nama Item', 'Kategori', 'Merk', ...ka.map(([, j]) => j), 'Satuan Masuk', 'Isi', 'Total (Coly)'],
+        ...r.baris.map((b) => [b.sku, b.nama || '', b.kategori || '', b.merk || '', ...ka.map(([k]) => b[k]), b.satuan_masuk || '', b.isi, MbOpnameKantor.teksColy(b.total, b.isi)]),
+        ['Total', '', '', '', ...ka.map(([k]) => t[k]), '', '', '']];
+      const ws = X.utils.aoa_to_sheet(aoa);
+      gaya(ws, 3, aoa.length - 1, 4 + ka.length, 4);
+      ws['!cols'] = [{ wch: 14 }, { wch: 40 }, { wch: 12 }, { wch: 14 }, ...ka.map(() => ({ wch: 12 })), { wch: 12 }, { wch: 6 }, { wch: 16 }];
+      X.utils.book_append_sheet(wb, ws, r.kode);
+    }
+    const tgl = f.toko && f.waktu ? MbOpnameKantor.teksWib(f.waktu).slice(0, 10) : hariIni();
+    X.writeFile(wb, `Stok_${f.toko || 'Semua'}_${tgl}.xlsx`);
   }));
 }
 

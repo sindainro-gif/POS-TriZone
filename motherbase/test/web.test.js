@@ -368,8 +368,54 @@ function fileAccurate() {
     await page.waitForFunction(() => /update terakhir toko/.test(document.querySelector('#okStokPer').textContent));
     ok('opname dari kantor: tarik stok, template per kategori (stok Coly & isi), upload (kode salah ditahan), kirim, toko menerapkan dengan patokan, review SO otomatis, kirim ulang ditolak, stok per jam yang dipilih');
 
-    // Laporan → Mutasi Item (lihat & unduh Excel)
+    // Laporan → Stok (satu toko per zona; semua toko ringkasan + per toko)
     await buka('laporan');
+    await page.waitForFunction(() => document.querySelectorAll('#skToko option').length > 1);
+    await page.selectOption('#skToko', 'TRP');
+    await page.waitForFunction(() => /Stok terbaru \(update/.test(document.querySelector('#skWaktu').textContent));
+    await page.click('#skLihat');
+    await page.waitForSelector('#skRingkas');
+    const stokDbTrp = await db("select sku, display::int as d, gudang::int as g, bs::int as b, shopee::int as s from stok_toko where kode_toko = 'TRP'");
+    const angkaSk = (x) => Number(String(x).replace(/\./g, '') || 0);
+    const kepalaSk = await page.$$eval('#skIsi thead th', (x) => x.map((th) => th.textContent.trim()));
+    assert.deepStrictEqual(kepalaSk, ['Kode Item', 'Nama Item', 'Kategori', 'Display', 'Gudang Utama', 'Gudang BS', 'Gudang Shopee', 'Total (Biji)', 'Total (Coly)']);
+    const barisSk = await page.$$eval('#skIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    for (const r of barisSk.slice(0, -1)) {
+      const d = stokDbTrp.find((x) => x.sku === r[0]);
+      assert.deepStrictEqual([3, 4, 5, 6, 7].map((i) => angkaSk(r[i])), [d.d, d.g, d.b, d.s, d.d + d.g + d.b + d.s], r.join('|'));
+    }
+    assert.strictEqual(barisSk.length - 1, stokDbTrp.filter((x) => x.d + x.g + x.b + x.s !== 0).length);
+    assert.strictEqual(angkaSk(barisSk[barisSk.length - 1][7]), stokDbTrp.reduce((a, x) => a + x.d + x.g + x.b + x.s, 0));
+    await shot('03a-laporan-stok');
+    // Satu gudang: kolom zona itu saja
+    await page.selectOption('#skZona', 'warehouse');
+    await page.click('#skLihat');
+    await page.waitForFunction(() => document.querySelectorAll('#skIsi thead th').length === 6);
+    const [xlsSk1] = await Promise.all([page.waitForEvent('download'), page.click('#skUnduh')]);
+    assert.match(xlsSk1.suggestedFilename(), /^Stok_TRP_\d{4}-\d\d-\d\d\.xlsx$/);
+    const bukuSk1 = XLSX.readFile(await xlsSk1.path());
+    assert.deepStrictEqual(bukuSk1.SheetNames, ['TRP']);
+    const aoaSk1 = XLSX.utils.sheet_to_json(bukuSk1.Sheets.TRP, { header: 1, defval: '' });
+    assert.deepStrictEqual(aoaSk1[3], ['Kode Item', 'Nama Item', 'Kategori', 'Merk', 'Gudang Utama', 'Total (Biji)', 'Satuan Masuk', 'Isi', 'Total (Coly)']);
+    assert.strictEqual(aoaSk1[aoaSk1.length - 1][5], stokDbTrp.reduce((a, x) => a + x.g, 0));
+    // Semua toko: ringkasan per toko di layar; Excel "Semua Toko" + satu sheet per toko yang punya stok
+    await page.selectOption('#skZona', '');
+    await page.selectOption('#skToko', '');
+    await page.click('#skLihat');
+    await page.waitForFunction(() => /Semua toko/.test(document.querySelector('#skRingkas')?.textContent || ''));
+    const stokSemua = await db('select kode_toko, sum(display + gudang + bs + shopee)::int as n from stok_toko group by 1');
+    const barisSkS = await page.$$eval('#skIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.strictEqual(angkaSk(barisSkS[barisSkS.length - 1][6]), stokSemua.reduce((a, x) => a + x.n, 0));
+    const [xlsSkS] = await Promise.all([page.waitForEvent('download'), page.click('#skUnduh')]);
+    const bukuSkS = XLSX.readFile(await xlsSkS.path());
+    assert.deepStrictEqual(bukuSkS.SheetNames, ['Semua Toko', ...stokSemua.filter((x) => x.n !== 0).map((x) => x.kode_toko)
+      .sort((a, b) => ['KRP', 'MNK', 'SDA', 'TRP', 'MLG', 'SPJ', 'BKS', 'DPK', 'CLD', 'PAM'].indexOf(a) - ['KRP', 'MNK', 'SDA', 'TRP', 'MLG', 'SPJ', 'BKS', 'DPK', 'CLD', 'PAM'].indexOf(b))]);
+    const aoaSkS = XLSX.utils.sheet_to_json(bukuSkS.Sheets['Semua Toko'], { header: 1, defval: '' });
+    const akhirSkS = aoaSkS[aoaSkS.length - 1];
+    assert.strictEqual(akhirSkS[akhirSkS.length - 1], stokSemua.reduce((a, x) => a + x.n, 0));
+    ok('laporan: Stok per barang & gudang (satu toko = stok Trizone), satu gudang, Semua toko (ringkasan & sheet per toko), Excel tanpa harga');
+
+    // Laporan → Mutasi Item (lihat & unduh Excel)
     await page.selectOption('#lmToko', 'TRP');
     await page.fill('#lmDari', '2000-01-01');
     await page.click('#lmLihat');
@@ -1019,7 +1065,12 @@ function fileAccurate() {
     await tunggu(600);
     await page.click('.nav a[data-h="laporan"]');
     await page.waitForSelector('#rbKartu');
-    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())), ['Mutasi Item', 'Penerimaan Barang', 'Retur Barang']);
+    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())), ['Stok', 'Mutasi Item', 'Penerimaan Barang', 'Retur Barang']);
+    assert.deepStrictEqual((await page.$$eval('#skToko option', (o) => o.map((x) => x.value))).filter(Boolean), ['TRP'], 'staf toko: hanya tokonya');
+    assert.strictEqual(await page.$eval('#skToko', (x) => x.value), 'TRP');
+    await page.click('#skLihat');
+    await page.waitForSelector('#skRingkas');
+    assert.match(await page.textContent('#skRingkas'), /^TRP/);
     await page.selectOption('#lmToko', 'TRP');
     await page.fill('#lmDari', '2000-01-01');
     await page.click('#lmLihat');
