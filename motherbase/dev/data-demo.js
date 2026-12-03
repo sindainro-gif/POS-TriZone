@@ -19,6 +19,7 @@ const AKUN = [
   { email: 'owner@contoh.local', password: 'owner123', nama: 'Owner Contoh', peran: 'owner' },
   { email: 'admin@contoh.local', password: 'admin123', nama: 'Admin Kantor', peran: 'admin_kantor' },
   { email: 'tropodo@contoh.local', password: 'toko123', nama: 'Pemilik Tropodo', peran: 'pemilik_toko', kode_toko: 'TRP' },
+  { email: 'staf.tropodo@contoh.local', password: 'staf123', nama: 'Staf Tropodo', peran: 'staf_toko', kode_toko: 'TRP' },
 ];
 
 const PRINCIPAL = [
@@ -77,7 +78,7 @@ async function buatDatabase(dbUrl) {
   await c.connect();
   for (const f of ['supabase/tests/stub_supabase.sql', 'supabase/migrations/20261116000001_mother_base.sql',
     'supabase/migrations/20261116000002_aplikasi.sql', 'supabase/migrations/20261116000003_import_barang.sql', 'supabase/migrations/20261119000004_satuan_masuk.sql', 'supabase/migrations/20261119000005_tanpa_principal.sql',
-    'supabase/migrations/20261119000006_pembatalan_nota.sql', 'supabase/migrations/20261120000007_filter_stok.sql', 'supabase/migrations/20261120000008_pesanan_toko.sql', 'supabase/migrations/20261120000009_minta_update.sql', 'supabase/migrations/20261122000010_opname_kantor.sql', 'supabase/migrations/20261123000011_riwayat_stok.sql', 'supabase/migrations/20261123000012_dokumen_batal.sql', 'supabase/migrations/20261123000013_kata_sandi.sql', 'supabase/migrations/20261123000014_laporan_mutasi.sql', 'supabase/migrations/20261123000015_mutasi_penjualan.sql', 'supabase/migrations/20261124000016_retur_barang.sql', 'supabase/migrations/20261124000017_penjualan_toko_item.sql', 'supabase/migrations/20261124000018_stok_penjualan_toko_item.sql', 'supabase/migrations/20261124000019_omzet_kategori_harian.sql', 'supabase/migrations/20261124000020_omzet_kategori_toko.sql', 'supabase/migrations/20261127000021_retur_dikirim.sql', 'supabase/migrations/20261130000022_hapus_pengguna.sql', 'supabase/migrations/20261202000023_laporan_penerimaan.sql', 'supabase/seed.sql']) {
+    'supabase/migrations/20261119000006_pembatalan_nota.sql', 'supabase/migrations/20261120000007_filter_stok.sql', 'supabase/migrations/20261120000008_pesanan_toko.sql', 'supabase/migrations/20261120000009_minta_update.sql', 'supabase/migrations/20261122000010_opname_kantor.sql', 'supabase/migrations/20261123000011_riwayat_stok.sql', 'supabase/migrations/20261123000012_dokumen_batal.sql', 'supabase/migrations/20261123000013_kata_sandi.sql', 'supabase/migrations/20261123000014_laporan_mutasi.sql', 'supabase/migrations/20261123000015_mutasi_penjualan.sql', 'supabase/migrations/20261124000016_retur_barang.sql', 'supabase/migrations/20261124000017_penjualan_toko_item.sql', 'supabase/migrations/20261124000018_stok_penjualan_toko_item.sql', 'supabase/migrations/20261124000019_omzet_kategori_harian.sql', 'supabase/migrations/20261124000020_omzet_kategori_toko.sql', 'supabase/migrations/20261127000021_retur_dikirim.sql', 'supabase/migrations/20261130000022_hapus_pengguna.sql', 'supabase/migrations/20261202000023_laporan_penerimaan.sql', 'supabase/migrations/20261203000024_peran_staf_toko.sql', 'supabase/migrations/20261203000025_staf_toko_laporan_retur.sql', 'supabase/seed.sql']) {
     await c.query(fs.readFileSync(path.join(MB, f), 'utf8'));
   }
   return c;

@@ -85,7 +85,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -691,7 +691,7 @@ function fileAccurate() {
   // Periode lampau (sebelum ada gerak): Awal = Akhir, tanpa masuk / keluar
   const lampau = angkaMutasi(mutasiItem(ADMIN, '2001-01-01', '2001-01-31', null), 'UJ-KESET');
   assert.deepStrictEqual([lampau.awal, lampau.masuk, lampau.penjualan, lampau.keluar, lampau.akhir], [5, 0, 0, 0, 5]);
-  assert.strictEqual(mutasiItem(PMLG, '2000-01-01', '2100-12-31', null).baris.length, 0);
+  assert.throws(() => mutasiItem(PMLG, '2000-01-01', '2100-12-31', null), /Akses ditolak/); // toko lain
   assert.strictEqual(mutasiItem(PTRP, '2000-01-01', '2100-12-31', null).baris.length > 0, true);
   assert.throws(() => mutasiItem(ADMIN, '2026-11-10', '2026-11-01', null), /Periode tidak valid/);
   assert.throws(() => mutasiItem(ADMIN, '2026-11-01', '2026-11-10', 'kasir'), /tidak dikenal/);
@@ -860,6 +860,63 @@ function fileAccurate() {
   assert.strictEqual(sebagai(PMLG, 'select count(*) from retur_accurate'), '0');
   assert.throws(() => q("set role anon; select count(*) from public.laporan_pencocokan_retur(null)"), /permission denied/);
   ok('retur barang: retur toko (BS → Supplier) vs Retur Penjualan Accurate per barang (cocok, belum diinput, lebih, barang tak dikenal, pelanggan belum dipetakan), status dokumen FIFO, retur batal tidak dihitung, impor ulang tidak dobel, tanggal mulai, hak akses');
+
+  // ---------------------------------------------------------------- Laporan Retur Barang
+  // Retur baru dengan supplier & tag karung (Trizone mengirimnya di kolom alasan), lalu dicentang dikirim
+  T.createReturnDoc({ from_zone: 'damaged', supplier_name: 'PT Plastik Jaya', ref_no: 'TAG-07', reason: 'Pecah', items: [{ sku: 'UJ-EMBER', qty: 1 }] });
+  T.markReturnShipped({ id: docRt('Pecah').id, shipped: true, by: 'Dewi' });
+  tidur(1100);
+  await mb.kirim({ force: true });
+  const lapRetur = (uid, toko, status, kat) => JSON.parse(sebagai(uid,
+    `select public.laporan_retur('2000-01-01', '2100-12-31', ${toko ? `'${toko}'` : 'null'}, ${status ? `'${status}'` : 'null'}, ${kat ? `'${kat}'` : 'null'})`)).baris;
+  const rtSah = lapRetur(ADMIN, 'TRP');
+  const harapRt = q("select count(*) || '|' || sum(b.qty)::int from mutasi_toko m join mutasi_toko_baris b using (kode_toko, no_dok) where m.kode_toko = 'TRP' and m.ke = 'supplier' and m.dibatalkan_at is null");
+  assert.strictEqual(`${rtSah.length}|${rtSah.reduce((a, r) => a + Number(r.qty), 0)}`, harapRt);
+  const pecah = rtSah.find((r) => r.alasan === 'Pecah');
+  assert.deepStrictEqual([pecah.supplier, pecah.tag, pecah.dari, pecah.dikirim_oleh, Boolean(pecah.dikirim_at), /^RB-/.test(pecah.no_dok)],
+    ['PT Plastik Jaya', 'TAG-07', 'damaged', 'Dewi', true, true]);
+  assert.ok(rtSah.some((r) => r.alasan === 'Retur BS 1' && r.supplier === null && r.tag === null), 'dokumen tanpa supplier: alasan utuh');
+  const rtBatal = lapRetur(ADMIN, 'TRP', 'batal');
+  assert.ok(rtBatal.length > 0 && rtBatal.every((r) => r.dibatalkan_at && r.alasan === 'Retur BS salah'));
+  assert.strictEqual(lapRetur(ADMIN, 'TRP', 'semua').length, rtSah.length + rtBatal.length);
+  assert.ok(lapRetur(PTRP, null).every((r) => r.kode_toko === 'TRP'));
+  assert.throws(() => lapRetur(ADMIN, 'TRP', 'aneh'), /Status tidak dikenal/);
+  assert.throws(() => q("set role anon; select public.laporan_retur('2026-11-01', '2026-11-10')"), /permission denied/);
+  ok('laporan retur barang: retur ke supplier per barang, supplier & tag karung dipisah dari alasan, status kirim, dibatalkan terpisah, pemilik toko hanya tokonya, hak akses');
+
+  // ---------------------------------------------------------------- Staf toko: laporan barang tanpa uang
+  const STRP = '00000000-0000-0000-0000-000000000010';
+  q(`insert into auth.users (id, email) values ('${STRP}', 'staf.trp@uji.local')`);
+  assert.throws(() => sebagai(OWNER, "select public.atur_pengguna('staf.trp@uji.local', 'Staf Tropodo', 'staf_toko', null, true)"), /Kode toko wajib/);
+  sebagai(OWNER, "select public.atur_pengguna('staf.trp@uji.local', 'Staf Tropodo', 'staf_toko', 'TRP', true)");
+  // Tabel berisi uang tertutup; stok, mutasi, penerimaan tokonya terbuka
+  for (const t of ['penjualan', 'shift', 'pembatalan_nota', 'pesanan_toko', 'pesanan_toko_baris', 'transaksi_darurat', 'v_ringkasan_harian']) {
+    assert.strictEqual(sebagai(STRP, `select count(*) from ${t}`), '0', t);
+  }
+  assert.notStrictEqual(sebagai(PTRP, 'select count(*) from penjualan'), '0', 'pemilik toko tetap melihat penjualan');
+  for (const t of ['stok_toko', 'mutasi_toko', 'penerimaan_toko']) {
+    assert.notStrictEqual(sebagai(STRP, `select count(*) from ${t}`), '0', t);
+    assert.strictEqual(sebagai(STRP, `select count(*) from ${t} where kode_toko <> 'TRP'`), '0', t);
+  }
+  assert.strictEqual(JSON.parse(sebagai(STRP, "select public.laporan_ringkasan('2000-01-01', '2100-12-31')::text") || '[]').length || 0, 0);
+  // Mutasi Item: angka sama dengan kantor, Penjualan digabung ke Barang Keluar
+  const mKantor = mutasiItem(ADMIN, '2000-01-01', '2100-12-31', null);
+  const mStaf = JSON.parse(sebagai(STRP, "select public.laporan_mutasi_item('TRP', '2000-01-01', '2100-12-31', null)"));
+  assert.strictEqual(mStaf.tanpa_penjualan, true);
+  assert.strictEqual(mKantor.tanpa_penjualan, false);
+  assert.ok(mStaf.baris.every((b) => !('penjualan' in b)));
+  for (const b of mKantor.baris) {
+    const x = mStaf.baris.find((y) => y.kode === b.kode);
+    assert.deepStrictEqual([x.awal, x.masuk, x.keluar, x.akhir].map(Number), [b.awal, b.masuk, Number(b.penjualan) + Number(b.keluar), b.akhir].map(Number), b.kode);
+  }
+  assert.throws(() => sebagai(STRP, "select public.laporan_mutasi_item('KRP', '2000-01-01', '2100-12-31', null)"), /Akses ditolak/);
+  // Penerimaan & retur hanya tokonya; stok lambat tetap jalan
+  assert.ok(lapTerima(STRP, ...PERIODE, null).length > 0 && lapTerima(STRP, ...PERIODE, null).every((r) => r.kode_toko === 'TRP'));
+  assert.strictEqual(lapRetur(STRP, null).length, rtSah.length);
+  assert.strictEqual(sebagai(STRP, "select count(*) from public.laporan_stok_lambat(1, null, 1000) where kode_toko <> 'TRP'"), '0');
+  assert.strictEqual(sebagai(STRP, 'select count(*) from public.laporan_stok_lambat(1, null, 1000)'), sebagai(ADMIN, "select count(*) from public.laporan_stok_lambat(1, 'TRP', 1000)"));
+  assert.strictEqual(JSON.parse(sebagai(STRP, 'select public.saya()')).peran, 'staf_toko');
+  ok('staf toko: penjualan / shift / pembatalan / pesanan tertutup (pemilik toko tetap bisa), stok-mutasi-penerimaan-retur tokonya, Mutasi Item tanpa kolom Penjualan (digabung ke Barang Keluar), stok lambat, toko lain ditolak');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

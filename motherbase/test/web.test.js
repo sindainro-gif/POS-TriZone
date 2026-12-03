@@ -551,6 +551,27 @@ function fileAccurate() {
     assert.strictEqual(perSjPt.length - 5, sjSah.length);
     ok('laporan: Penerimaan Barang per surat jalan (yang dibatalkan terpisah), Excel rincian per barang (Biji & Coly) + per surat jalan, total = database');
 
+    // Laporan → Retur Barang (toko → supplier)
+    await page.selectOption('#rbToko', '');
+    await page.fill('#rbDari', '2000-01-01');
+    await page.click('#rbLihat');
+    await page.waitForSelector('#rbRingkas');
+    const dokRb = await db("select m.kode_toko, m.no_dok, sum(b.qty)::int as qty, count(*)::int as n, (m.alasan like '%Supplier:%') as ada_supplier from mutasi_toko m join mutasi_toko_baris b using (kode_toko, no_dok) where m.ke = 'supplier' and m.dibatalkan_at is null group by 1, 2, 5");
+    assert.ok(dokRb.length > 0, 'data demo punya retur');
+    const barisRb = await page.$$eval('#rbIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.strictEqual(barisRb.length, dokRb.length + 1, barisRb.map((r) => r.join('|')).join('; '));
+    assert.strictEqual(Number(barisRb[barisRb.length - 1][6].replace(/\./g, '')), dokRb.reduce((a, x) => a + x.qty, 0));
+    await shot('03j-laporan-retur');
+    const [xlsRb] = await Promise.all([page.waitForEvent('download'), page.click('#rbUnduh')]);
+    assert.match(xlsRb.suggestedFilename(), /^Retur_Barang_Semua_2000-01-01_/);
+    const bukuRb = XLSX.readFile(await xlsRb.path());
+    assert.deepStrictEqual(bukuRb.SheetNames, ['Rincian', 'Per Dokumen']);
+    const rinciRb = XLSX.utils.sheet_to_json(bukuRb.Sheets.Rincian, { header: 1, defval: '' });
+    assert.deepStrictEqual(rinciRb[3].slice(0, 5), ['Tanggal', 'Toko', 'No. Dokumen', 'Supplier', 'Tag Karung']);
+    assert.strictEqual(rinciRb.length - 5, dokRb.reduce((a, x) => a + x.n, 0));
+    assert.strictEqual(rinciRb[rinciRb.length - 1][8], dokRb.reduce((a, x) => a + x.qty, 0));
+    ok('laporan: Retur Barang per dokumen (supplier, tag karung, status kirim), Excel rincian per barang + per dokumen, total = database');
+
     // Retur barang: retur toko (BS → Supplier) vs Retur Penjualan Accurate
     // Menu Surat Jalan & Retur (Retur Barang digabung); alamat lama #retur membuka tab Retur dari toko
     const menuSj = await page.$$eval('.nav a[data-h]', (a) => a.map((x) => x.dataset.h));
@@ -840,7 +861,7 @@ function fileAccurate() {
     ok('toko: owner membuat kunci (tampil sekali), memetakan pelanggan Accurate');
 
     await buka('pengguna');
-    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 3);
+    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 4);
     await page.click('#pgDaftar tr.klik:has-text("admin@contoh.local")');
     await page.fill('#uNama', 'Admin Kantor Pusat');
     await page.click('.modal-kaki .btn.primary');
@@ -982,6 +1003,40 @@ function fileAccurate() {
     assert.match(await page.textContent('#isi h1'), /Ringkasan/);
     await shot('11-pemilik-toko');
     ok('pemilik toko: menu terbatas, hanya data TRP, halaman kantor tidak bisa dibuka');
+
+    // Staf toko: hanya Stok & Barang dan Laporan barang (tanpa penjualan / uang)
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('staf.tropodo@contoh.local', 'staf123');
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['stok', 'laporan']);
+    for (const h of ['ringkasan', 'penjualan', 'pesanan', 'asisten', 'pembelian']) {
+      await page.goto(`${BASE}/#${h}`);
+      await page.waitForSelector('#isi .page-head');
+      assert.match(await page.textContent('#isi h1'), /^Stok$/, `#${h} dialihkan`);
+    }
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok']);
+    await page.click('#stTab [data-t="lambat"]');
+    await tunggu(600);
+    await page.click('.nav a[data-h="laporan"]');
+    await page.waitForSelector('#rbKartu');
+    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())), ['Mutasi Item', 'Penerimaan Barang', 'Retur Barang']);
+    await page.selectOption('#lmToko', 'TRP');
+    await page.fill('#lmDari', '2000-01-01');
+    await page.click('#lmLihat');
+    await page.waitForSelector('#lmRingkas');
+    assert.deepStrictEqual(await page.$$eval('#lmIsi thead th', (x) => x.map((th) => th.textContent.trim())), ['Kode Item', 'Nama Item', 'Satuan', 'Awal', 'Masuk', 'Barang Keluar', 'Akhir']);
+    const [xlsStaf] = await Promise.all([page.waitForEvent('download'), page.click('#lmUnduh')]);
+    const aoaStaf = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsStaf.path()).Sheets.TRP, { header: 1, defval: '' });
+    assert.deepStrictEqual(aoaStaf[6], ['Kode Item', 'Nama Item', 'Satuan', 'Awal', 'Masuk', 'Barang Keluar', 'Akhir']);
+    assert.ok(aoaStaf.slice(7, -1).every((r) => r[3] + r[4] - r[5] === r[6]), 'Awal + Masuk − Barang Keluar = Akhir');
+    await page.click('#ptLihat');
+    await page.waitForSelector('#ptRingkas');
+    await page.click('#rbLihat');
+    await page.waitForSelector('#rbRingkas');
+    assert.ok((await page.$$eval('#ptIsi tbody tr td:nth-child(2), #rbIsi tbody tr td:nth-child(2)', (x) => x.map((e) => e.textContent.trim()).filter(Boolean)))
+      .every((t) => /^TRP/.test(t)), 'hanya Tropodo');
+    await shot('12-staf-toko-laporan');
+    ok('staf toko: menu hanya Stok & Barang dan Laporan, halaman lain dialihkan, Mutasi Item tanpa kolom Penjualan (layar & Excel), Penerimaan & Retur hanya tokonya');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
     const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k));

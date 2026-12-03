@@ -63,7 +63,7 @@ export async function kelolaPengguna({ admin, db, permintaan }) {
     if (!nama) throw new GalatPengguna(400, 'Nama wajib diisi.');
     const peran = String(p.peran || '');
     const atur = () => db.rpc('atur_pengguna', {
-      p_email: email, p_nama: nama, p_peran: peran, p_kode_toko: peran === 'pemilik_toko' ? (p.kode_toko || null) : null, p_aktif: true,
+      p_email: email, p_nama: nama, p_peran: peran, p_kode_toko: ['pemilik_toko', 'staf_toko'].includes(peran) ? (p.kode_toko || null) : null, p_aktif: true,
     });
     let idBaru = null;
     try {

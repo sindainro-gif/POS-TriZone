@@ -132,5 +132,13 @@ async function t(nama, fn) {
     await ditolak(bukanOwner.jalan({ aksi: 'hapus', email: 'owner@x.id' }), 403, /Hanya owner/);
   });
 
+  await t('buat: staf toko membawa kode toko; peran kantor tidak', async () => {
+    const w = dunia();
+    await w.jalan({ aksi: 'buat', email: 'staf@x.id', nama: 'Staf', peran: 'staf_toko', kode_toko: 'TRP', sandi: 'sementara1' });
+    assert.strictEqual(w.pengguna.get('staf@x.id').kode_toko, 'TRP');
+    await w.jalan({ aksi: 'buat', email: 'adm@x.id', nama: 'Adm', peran: 'admin_kantor', kode_toko: 'TRP', sandi: 'sementara1' });
+    assert.strictEqual(w.pengguna.get('adm@x.id').kode_toko, null);
+  });
+
   console.log(`\n${lulus} uji pengguna lulus`);
 })();
