@@ -1064,9 +1064,11 @@ async function hLaporan(el) {
         <button class="btn sm" id="lmLihat">Lihat</button><button class="btn sm primary" id="lmUnduh">Unduh Excel</button></div>
       <div id="lmIsi" style="margin-top:12px"></div></div>
     <div class="card" id="loKartu" style="margin-top:14px"></div>
-    <div class="card" id="lpKartu" style="margin-top:14px"></div>`;
+    <div class="card" id="lpKartu" style="margin-top:14px"></div>
+    <div class="card" id="ptKartu" style="margin-top:14px"></div>`;
   kartuOmzetToko($('#loKartu', el));
   kartuPenjualanTokoItem($('#lpKartu', el));
+  kartuPenerimaan($('#ptKartu', el));
   const isi = $('#lmIsi', el);
   const labelGudang = () => (GUDANG_LAPORAN.find(([v]) => v === f.zona) || GUDANG_LAPORAN[0])[1];
   function baca() {
@@ -1136,6 +1138,110 @@ function muatXlsxGaya() {
 }
 
 // Penjualan (omzet) per toko: Houseware, Special, Total, % dari total semua toko; hari / periode bisa dipilih
+// Penerimaan Barang: rincian per barang (Excel) & ringkasan per surat jalan (layar), tanggal = tanggal terima di Trizone
+const STATUS_TERIMA = [['sah', 'Tidak dibatalkan'], ['batal', 'Dibatalkan'], ['semua', 'Semua status']];
+const BATAS_LAYAR_TERIMA = 500;
+function kartuPenerimaan(kartu) {
+  const f = S.laporanTerima || (S.laporanTerima = { toko: S.toko.length === 1 ? S.toko[0].kode : '', status: 'sah', kategori: '',
+    dari: `${hariIni().slice(0, 8)}01`, sampai: hariIni() });
+  kartu.innerHTML = `<div class="card-head"><div><h2>Penerimaan Barang</h2>
+      <div class="muted small">Barang yang diterima toko (menu Penerimaan di Trizone) menurut <b>tanggal terima</b>. Lihat = ringkasan per surat jalan;
+      Unduh Excel = rincian per barang (Biji & Coly) dan ringkasan per surat jalan. Penerimaan yang dibatalkan di toko (PIN) tidak dihitung, kecuali dipilih.</div></div></div>
+    <div class="row" style="flex-wrap:wrap">${pilihToko('ptToko', f.toko)}
+      <select id="ptStatus" aria-label="Status">${STATUS_TERIMA.map(([v, l]) => `<option value="${v}" ${v === f.status ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <select id="ptKategori" aria-label="Kategori"><option value="">Semua kategori</option></select>
+      <label class="row small" style="gap:6px">Dari<input type="date" id="ptDari" value="${esc(f.dari)}"></label>
+      <label class="row small" style="gap:6px">Sampai<input type="date" id="ptSampai" value="${esc(f.sampai)}"></label>
+      <button class="btn sm" id="ptLihat">Lihat</button><button class="btn sm primary" id="ptUnduh">Unduh Excel</button></div>
+    <div id="ptIsi" style="margin-top:12px"></div>`;
+  rpc('pilihan_filter_stok', { p_kode_toko: null }).then((p) => {
+    const ada = new Map(p.kategori.map((k) => [String(k).toUpperCase(), k]));
+    if (f.kategori && !ada.has(f.kategori.toUpperCase())) f.kategori = '';
+    $('#ptKategori', kartu).innerHTML = `<option value="">Semua kategori</option>${[...ada.values()].map((k) =>
+      `<option value="${esc(k)}" ${k.toUpperCase() === f.kategori.toUpperCase() ? 'selected' : ''}>${esc(k)}</option>`).join('')}`;
+  }).catch(() => {});
+  const isi = $('#ptIsi', kartu);
+  const labelStatus = () => (STATUS_TERIMA.find(([v]) => v === f.status) || STATUS_TERIMA[0])[1];
+  const keterangan = () => [f.toko ? `${f.toko} · ${namaToko(f.toko)}` : 'Semua toko', f.kategori || 'Semua kategori', labelStatus(),
+    f.dari === f.sampai ? fmtTgl(f.dari) : `${fmtTgl(f.dari)} s/d ${fmtTgl(f.sampai)}`].join(' · ');
+
+  async function ambil() {
+    Object.assign(f, { toko: $('#ptToko', kartu).value, status: $('#ptStatus', kartu).value, kategori: $('#ptKategori', kartu).value,
+      dari: $('#ptDari', kartu).value, sampai: $('#ptSampai', kartu).value });
+    if (!f.dari || !f.sampai || f.sampai < f.dari) throw new Error('Periode tidak valid: tanggal Dari harus sebelum atau sama dengan Sampai.');
+    const r = await rpc('laporan_penerimaan', { p_dari: f.dari, p_sampai: f.sampai, p_kode_toko: f.toko || null, p_status: f.status, p_kategori: f.kategori || null });
+    const baris = r.baris.map((b) => ({ ...b, qty: Number(b.qty), isi: Number(b.isi) || 1 }));
+    const sj = new Map();
+    for (const b of baris) {
+      const k = `${b.kode_toko}|${b.no_sj}`;
+      if (!sj.has(k)) sj.set(k, { tanggal: b.tanggal, diterima_at: b.diterima_at, kode_toko: b.kode_toko, no_sj: b.no_sj, supplier: b.supplier,
+        catatan: b.catatan, dibatalkan_at: b.dibatalkan_at, alasan_batal: b.alasan_batal, barang: 0, qty: 0 });
+      const d = sj.get(k);
+      d.barang += 1;
+      d.qty += b.qty;
+    }
+    return { baris, sj: [...sj.values()] };
+  }
+  const statusTeks = (r) => (r.dibatalkan_at ? `Dibatalkan${r.alasan_batal ? ` (${r.alasan_batal})` : ''}` : '');
+
+  $('#ptLihat', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    isi.innerHTML = '<div class="kosong">Memuat…</div>';
+    const r = await ambil();
+    const total = r.sj.reduce((a, x) => a + x.qty, 0);
+    const tampil = r.sj.slice(0, BATAS_LAYAR_TERIMA);
+    isi.innerHTML = `<div class="muted small" id="ptRingkas" style="margin-bottom:8px">${esc(keterangan())} · ${num(r.sj.length)} surat jalan ·
+        ${num(r.baris.length)} baris barang · ${num(total)} Biji${r.sj.length > tampil.length ? ` · layar menampilkan ${num(tampil.length)} pertama, semua ada di Excel` : ''}</div>
+      ${tabel([{ k: 'diterima_at', judul: 'Tanggal terima', fmt: (v, x) => (x.no_sj ? esc(fmtWaktu(v)) : '') },
+        { k: 'kode_toko', judul: 'Toko', fmt: (v) => (v ? `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>` : '') },
+        { k: 'no_sj', judul: 'No. surat jalan', fmt: (v, x) => (v ? `<span class="mono"${x.dibatalkan_at ? ' style="text-decoration:line-through"' : ''}>${esc(v)}</span>` : '<b>Total</b>') },
+        { k: 'supplier', judul: 'Supplier' },
+        { k: 'barang', judul: 'Barang', num: true, fmt: (v) => num(v) },
+        { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v, x) => (x.no_sj ? num(v) : `<b>${num(v)}</b>`) },
+        { k: 'dibatalkan_at', judul: 'Status', fmt: (v, x) => (v ? `<span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(x.alasan_batal || '')}</span>` : '') }],
+      [...tampil, ...(tampil.length ? [{ barang: r.baris.length, qty: total }] : [])], { kosong: 'Tidak ada penerimaan barang pada periode ini.' })}`;
+  }));
+
+  $('#ptUnduh', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    const r = await ambil();
+    if (!r.baris.length) { toast('Tidak ada penerimaan barang pada periode ini.', 'bad'); return; }
+    let X = XLSX;
+    try { X = await muatXlsxGaya(); } catch (_) { /* tanpa gaya: isi tetap lengkap */ }
+    const lembar = (judul, kolom, isiBaris, lebar) => {
+      const total = kolom.map(([k], i) => (i === 0 ? 'Total' : ['qty'].includes(k) ? isiBaris.reduce((a, x) => a + x.qty, 0)
+        : k === 'barang' ? isiBaris.reduce((a, x) => a + x.barang, 0) : ''));
+      const aoa = [[judul], ['Filter', keterangan()], [], kolom.map(([, j]) => j), ...isiBaris.map((x) => kolom.map(([k, , fn]) => (fn ? fn(x) : x[k] ?? ''))), total];
+      const ws = X.utils.aoa_to_sheet(aoa);
+      const awal = 3;
+      const akhir = awal + isiBaris.length + 1;
+      for (let rr = awal + 1; rr <= akhir; rr++) {
+        kolom.forEach(([k], c) => { const a = X.utils.encode_cell({ r: rr, c }); if (ws[a] && ['qty', 'barang', 'isi'].includes(k)) ws[a].z = '#,##0'; });
+      }
+      if (X !== XLSX) {
+        ws.A1.s = { font: { bold: true } };
+        kolom.forEach((_, c) => {
+          for (const rr of [awal, akhir]) { const a = X.utils.encode_cell({ r: rr, c }); if (ws[a]) ws[a].s = { font: { bold: true }, ...(ws[a].z ? { numFmt: ws[a].z } : {}) }; }
+        });
+      }
+      ws['!cols'] = lebar.map((wch) => ({ wch }));
+      return ws;
+    };
+    const rincian = lembar('Laporan Penerimaan Barang — Rincian', [
+      ['tanggal', 'Tanggal Terima', (x) => fmtTgl(x.tanggal)], ['kode_toko', 'Toko', (x) => `${x.kode_toko} · ${namaToko(x.kode_toko)}`], ['no_sj', 'No. Surat Jalan'],
+      ['supplier', 'Supplier'], ['sku', 'Kode Item'], ['nama', 'Nama Item'], ['kategori', 'Kategori'], ['qty', 'Qty (Biji)'],
+      ['satuan_masuk', 'Satuan Masuk'], ['isi', 'Isi'], ['coly', 'Qty (Coly)', (x) => MbOpnameKantor.teksColy(x.qty, x.isi)],
+      ['zona', 'Gudang', (x) => ZONA_TOKO[x.zona] || x.zona || ''], ['status', 'Status', statusTeks], ['catatan', 'Catatan']],
+    r.baris, [13, 18, 20, 22, 14, 40, 12, 10, 12, 6, 16, 14, 16, 26]);
+    const perSj = lembar('Laporan Penerimaan Barang — Per Surat Jalan', [
+      ['tanggal', 'Tanggal Terima', (x) => fmtTgl(x.tanggal)], ['kode_toko', 'Toko', (x) => `${x.kode_toko} · ${namaToko(x.kode_toko)}`], ['no_sj', 'No. Surat Jalan'],
+      ['supplier', 'Supplier'], ['barang', 'Jumlah Barang'], ['qty', 'Qty (Biji)'], ['status', 'Status', statusTeks], ['catatan', 'Catatan']],
+    r.sj, [13, 18, 20, 22, 13, 11, 16, 26]);
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, rincian, 'Rincian');
+    X.utils.book_append_sheet(wb, perSj, 'Per Surat Jalan');
+    X.writeFile(wb, `Penerimaan_Barang_${f.toko || 'Semua'}_${f.dari}_${f.sampai}.xlsx`);
+  }));
+}
+
 function kartuOmzetToko(kartu) {
   const f = S.laporanOmzet || (S.laporanOmzet = { dari: hariIni(), sampai: hariIni() });
   kartu.innerHTML = `<div class="card-head"><div><h2>Penjualan</h2>

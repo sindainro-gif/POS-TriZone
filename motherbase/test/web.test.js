@@ -450,7 +450,7 @@ function fileAccurate() {
                           where m.kode_toko = '${kode}' and b.sku = '${sku}' and m.ke = 'shopee_sold' and m.dibatalkan_at is null`))[0].n);
     const isiPti = barisPti.slice(0, -1);
     assert.ok(isiPti.length > 0);
-    for (const r of isiPti.slice(0, 3)) assert.strictEqual(r[iTrp], String(await harapPti(r[0], 'TRP')), r.join('|'));
+    for (const r of isiPti.slice(0, 3)) assert.strictEqual(Number(r[iTrp].replace(/\./g, '')), await harapPti(r[0], 'TRP'), r.join('|'));
     assert.strictEqual(barisPti[barisPti.length - 1][1], 'Total');
     await shot('03g-laporan-penjualan-toko-item');
     const katPti = await page.$$eval('#lpKategori option', (x) => x.map((o) => o.value).filter(Boolean));
@@ -520,6 +520,36 @@ function fileAccurate() {
       for (const x of stokAsli) await db('update stok_toko set display = $3, gudang = $4, shopee = $5 where kode_toko = $1 and sku = $2', [x.kode_toko, x.sku, x.display, x.gudang, x.shopee]);
     }
     ok('laporan: Penjualan per Toko per Item — angka merah bila stok bisa dijual di toko < 10 (HOUSEWARE) / < 5 (SPECIAL), di layar & Excel');
+
+    // Laporan → Penerimaan Barang (per surat jalan di layar; Excel rincian per barang + per surat jalan)
+    await page.selectOption('#ptToko', '');
+    await page.fill('#ptDari', '2000-01-01');
+    await page.click('#ptLihat');
+    await page.waitForSelector('#ptRingkas');
+    const sjSah = await db('select h.kode_toko, h.no_sj, sum(b.qty)::int as qty, count(*)::int as n from penerimaan_toko h join penerimaan_toko_baris b using (kode_toko, no_sj) where h.dibatalkan_at is null group by 1, 2');
+    const barisPt = await page.$$eval('#ptIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.strictEqual(barisPt.length, sjSah.length + 1, barisPt.map((r) => r.join('|')).join('; '));
+    assert.strictEqual(barisPt[barisPt.length - 1][2], 'Total');
+    assert.strictEqual(Number(barisPt[barisPt.length - 1][5].replace(/\./g, '')), sjSah.reduce((a, x) => a + x.qty, 0));
+    assert.ok(!barisPt.some((r) => /Dibatalkan/.test(r[6])), 'yang dibatalkan tidak tampil di status bawaan');
+    await shot('03i-laporan-penerimaan');
+    await page.selectOption('#ptStatus', 'batal');
+    await page.click('#ptLihat');
+    await page.waitForFunction(() => /Dibatalkan/.test(document.querySelector('#ptIsi tbody')?.textContent || ''));
+    await page.selectOption('#ptStatus', 'sah');
+    const [xlsPt] = await Promise.all([page.waitForEvent('download'), page.click('#ptUnduh')]);
+    assert.match(xlsPt.suggestedFilename(), /^Penerimaan_Barang_Semua_2000-01-01_\d{4}-\d\d-\d\d\.xlsx$/);
+    const bukuPt = XLSX.readFile(await xlsPt.path());
+    assert.deepStrictEqual(bukuPt.SheetNames, ['Rincian', 'Per Surat Jalan']);
+    const rinciPt = XLSX.utils.sheet_to_json(bukuPt.Sheets.Rincian, { header: 1, defval: '' });
+    assert.deepStrictEqual(rinciPt[3].slice(0, 8), ['Tanggal Terima', 'Toko', 'No. Surat Jalan', 'Supplier', 'Kode Item', 'Nama Item', 'Kategori', 'Qty (Biji)']);
+    const isiRinci = rinciPt.slice(4, -1);
+    assert.strictEqual(isiRinci.length, sjSah.reduce((a, x) => a + x.n, 0));
+    assert.strictEqual(rinciPt[rinciPt.length - 1][7], sjSah.reduce((a, x) => a + x.qty, 0));
+    assert.ok(isiRinci.some((r) => /Coly/.test(r[10])), 'ada qty dalam Coly');
+    const perSjPt = XLSX.utils.sheet_to_json(bukuPt.Sheets['Per Surat Jalan'], { header: 1, defval: '' });
+    assert.strictEqual(perSjPt.length - 5, sjSah.length);
+    ok('laporan: Penerimaan Barang per surat jalan (yang dibatalkan terpisah), Excel rincian per barang (Biji & Coly) + per surat jalan, total = database');
 
     // Retur barang: retur toko (BS → Supplier) vs Retur Penjualan Accurate
     // Menu Surat Jalan & Retur (Retur Barang digabung); alamat lama #retur membuka tab Retur dari toko
