@@ -821,14 +821,15 @@ async function hStok(el) {
       if (!f.toko) return toast('Pilih toko dulu.', 'bad');
       return tarikData(f.toko, async () => { await pakaiWaktu(''); await muatDaftar(); }, e.currentTarget);
     });
-    $('#okUnduh', isi).addEventListener('click', () => {
+    $('#okUnduh', isi).addEventListener('click', async () => {
       if (!data || !data.per) return toast('Belum ada data stok dari toko ini. Tarik stok terbaru dulu.', 'bad');
       const pilih = [...data.produk.values()].filter((p) => (!f.kategori || p.kategori === f.kategori) && (!f.merk || p.merk === f.merk))
         .sort((a, b) => String(a.nama).localeCompare(String(b.nama), 'id'));
       if (!pilih.length) return toast('Tidak ada barang untuk filter ini.', 'bad');
       const tgl = MbOpnameKantor.teksWib(data.per).slice(0, 16).replace(/\D/g, '');
       const bagian = [f.kategori, f.merk].filter(Boolean).join('_').replace(/[^\w-]+/g, '_');
-      XLSX.writeFile(MbOpnameKantor.workbook(MbOpnameKantor.barisTemplate(pilih, data.per, data.kode)), `Opname_${data.kode}_${tgl}${bagian ? `_${bagian}` : ''}.xlsx`);
+      const X = await muatXlsxGaya().catch(() => XLSX); // tanpa warna bila pustaka Excel berwarna gagal dimuat
+      X.writeFile(MbOpnameKantor.workbook(MbOpnameKantor.barisTemplate(pilih, data.per, data.kode), X), `Opname_${data.kode}_${tgl}${bagian ? `_${bagian}` : ''}.xlsx`);
       return undefined;
     });
     $('#okFile', isi).addEventListener('change', async (e) => {

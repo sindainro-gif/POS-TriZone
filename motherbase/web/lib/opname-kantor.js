@@ -2,9 +2,10 @@
  * Dipakai aplikasi web (window.MbOpnameKantor) dan uji Node (require). Butuh SheetJS (XLSX).
  *
  * Kolom template (kolom stok & Fisik sama dengan template opname Trizone):
- *   Kode, Nama_Barang, Kategori, Satuan_Masuk, Isi_Coly, lalu per zona (Display Toko, Gudang Utama, Gudang BS, Gudang Shopee):
- *   <zona> (stok, Biji), <zona> (Coly) (teks bantu hitung, mis. "2 Coly 3 Biji"), Fisik <zona> (diisi, Biji);
- *   lalu Tanggal_Stok, Toko.
+ *   Kategori, Satuan_Masuk, Kode, Nama_Barang, Isi_Coly, lalu per zona (Display Toko, Gudang Utama, Gudang BS, Gudang Shopee):
+ *   <zona> (stok, Biji), Fisik <zona> (diisi, Biji); lalu Tanggal_Stok, Toko.
+ * Tampilan (bila dibuat dengan xlsx-js-style): judul kolom tebal, Nama_Barang & jumlah stok tebal, kolom Fisik kuning muda.
+ * File dibaca berdasarkan nama kolom, jadi file template lama (dengan kolom "<zona> (Coly)") tetap bisa diupload.
  * Kolom stok = patokan (stok toko per Tanggal_Stok: kiriman terakhir, atau kiriman pada jam yang dipilih). Isi kolom Fisik zona yang dihitung;
  * Fisik kosong = barang itu tidak dihitung di zona tersebut. Di toko, hanya selisih Fisik − patokan yang
  * ditambahkan ke stok sekarang, jadi penjualan setelah Tanggal_Stok tetap terhitung.
@@ -21,8 +22,8 @@
     { id: 'damaged', label: 'Gudang BS', stok: 'bs' },
     { id: 'shopee', label: 'Gudang Shopee', stok: 'shopee' },
   ];
-  const HEADER = ['Kode', 'Nama_Barang', 'Kategori', 'Satuan_Masuk', 'Isi_Coly',
-    ...ZONA.flatMap((z) => [z.label, `${z.label} (Coly)`, `Fisik ${z.label}`]), 'Tanggal_Stok', 'Toko'];
+  const HEADER = ['Kategori', 'Satuan_Masuk', 'Kode', 'Nama_Barang', 'Isi_Coly',
+    ...ZONA.flatMap((z) => [z.label, `Fisik ${z.label}`]), 'Tanggal_Stok', 'Toko'];
   const norm = (k) => String(k ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const p2 = (n) => String(n).padStart(2, '0');
 
@@ -74,10 +75,9 @@
     const tgl = teksWib(stokPer);
     return stok.map((r) => {
       const isi = r.satuan_masuk === 'Biji' ? 1 : Math.max(Number(r.isi) || 1, 1);
-      const o = { Kode: String(r.sku), Nama_Barang: r.nama || '', Kategori: r.kategori || '', Satuan_Masuk: r.satuan_masuk || (isi > 1 ? 'Coly' : 'Biji'), Isi_Coly: isi };
+      const o = { Kategori: r.kategori || '', Satuan_Masuk: r.satuan_masuk || (isi > 1 ? 'Coly' : 'Biji'), Kode: String(r.sku), Nama_Barang: r.nama || '', Isi_Coly: isi };
       for (const z of ZONA) {
         o[z.label] = Number(r[z.stok]) || 0;
-        o[`${z.label} (Coly)`] = teksColy(o[z.label], isi);
         o[`Fisik ${z.label}`] = '';
       }
       o.Tanggal_Stok = tgl;
@@ -86,11 +86,31 @@
     });
   }
 
-  function workbook(rows) {
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows, { header: HEADER });
-    ws['!cols'] = HEADER.map((h) => ({ wch: h === 'Nama_Barang' ? 34 : h === 'Kategori' ? 16 : h === 'Tanggal_Stok' ? 20 : /\(Coly\)$/.test(h) ? 18 : Math.max(h.length + 2, 10) }));
-    XLSX.utils.book_append_sheet(wb, ws, 'Opname');
+  // X = pustaka SheetJS yang dipakai menulis (xlsx-js-style di web agar warna & tebal ikut tersimpan; SheetJS biasa
+  // mengabaikan gaya). Judul kolom & Nama_Barang & jumlah stok tebal; kolom Fisik (diisi petugas) kuning muda.
+  const KUNING = 'FFF2CC';
+  function workbook(rows, X = XLSX) {
+    const wb = X.utils.book_new();
+    const ws = X.utils.json_to_sheet(rows, { header: HEADER });
+    ws['!cols'] = HEADER.map((h) => ({ wch: h === 'Nama_Barang' ? 34 : h === 'Kategori' ? 16 : h === 'Tanggal_Stok' ? 20 : /^Fisik /.test(h) ? 20 : Math.max(h.length + 2, 10) }));
+    const stokZona = new Set(ZONA.map((z) => z.label));
+    const garis = { style: 'thin', color: { rgb: 'BFBFBF' } };
+    HEADER.forEach((h, c) => {
+      const fisik = /^Fisik /.test(h);
+      const tebal = h === 'Nama_Barang' || stokZona.has(h);
+      for (let r = 0; r <= rows.length; r++) {
+        const a = X.utils.encode_cell({ r, c });
+        const sel = ws[a] || (ws[a] = { t: 's', v: '' });
+        const s = {};
+        if (r === 0 || tebal) s.font = { bold: true };
+        if (fisik) {
+          s.fill = { patternType: 'solid', fgColor: { rgb: KUNING } };
+          s.border = { top: garis, bottom: garis, left: garis, right: garis };
+        }
+        if (s.font || s.fill) sel.s = s;
+      }
+    });
+    X.utils.book_append_sheet(wb, ws, 'Opname');
     return wb;
   }
 
