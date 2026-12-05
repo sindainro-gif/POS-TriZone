@@ -2,7 +2,7 @@
  * Dipakai aplikasi web (window.MbOpnameKantor) dan uji Node (require). Butuh SheetJS (XLSX).
  *
  * Kolom template (kolom stok & Fisik sama dengan template opname Trizone):
- *   Kategori, Satuan_Masuk, Kode, Nama_Barang, Isi_Coly, lalu per zona (Display Toko, Gudang Utama, Gudang BS, Gudang Shopee):
+ *   Kategori, Satuan_Masuk, Isi_Coly, Kode, Nama_Barang, lalu per zona (Display Toko, Gudang Utama, Gudang BS, Gudang Shopee):
  *   <zona> (stok, Biji), Fisik <zona> (diisi, Biji); lalu Tanggal_Stok, Toko.
  * Tampilan (bila dibuat dengan xlsx-js-style): judul kolom tebal, Nama_Barang & jumlah stok tebal, kolom Fisik kuning muda.
  * File dibaca berdasarkan nama kolom, jadi file template lama (dengan kolom "<zona> (Coly)") tetap bisa diupload.
@@ -22,7 +22,7 @@
     { id: 'damaged', label: 'Gudang BS', stok: 'bs' },
     { id: 'shopee', label: 'Gudang Shopee', stok: 'shopee' },
   ];
-  const HEADER = ['Kategori', 'Satuan_Masuk', 'Kode', 'Nama_Barang', 'Isi_Coly',
+  const HEADER = ['Kategori', 'Satuan_Masuk', 'Isi_Coly', 'Kode', 'Nama_Barang',
     ...ZONA.flatMap((z) => [z.label, `Fisik ${z.label}`]), 'Tanggal_Stok', 'Toko'];
   const norm = (k) => String(k ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const p2 = (n) => String(n).padStart(2, '0');
@@ -75,7 +75,7 @@
     const tgl = teksWib(stokPer);
     return stok.map((r) => {
       const isi = r.satuan_masuk === 'Biji' ? 1 : Math.max(Number(r.isi) || 1, 1);
-      const o = { Kategori: r.kategori || '', Satuan_Masuk: r.satuan_masuk || (isi > 1 ? 'Coly' : 'Biji'), Kode: String(r.sku), Nama_Barang: r.nama || '', Isi_Coly: isi };
+      const o = { Kategori: r.kategori || '', Satuan_Masuk: r.satuan_masuk || (isi > 1 ? 'Coly' : 'Biji'), Isi_Coly: isi, Kode: String(r.sku), Nama_Barang: r.nama || '' };
       for (const z of ZONA) {
         o[z.label] = Number(r[z.stok]) || 0;
         o[`Fisik ${z.label}`] = '';

@@ -278,7 +278,7 @@ function fileAccurate() {
     const [tpl] = await Promise.all([page.waitForEvent('download'), page.click('#okUnduh')]);
     assert.match(tpl.suggestedFilename(), /^Opname_TRP_\d{12}_Plastik\.xlsx$/);
     const isiTpl = XLSX.utils.sheet_to_json(XLSX.readFile(await tpl.path()).Sheets.Opname, { defval: '' });
-    assert.deepStrictEqual(Object.keys(isiTpl[0]), ['Kategori', 'Satuan_Masuk', 'Kode', 'Nama_Barang', 'Isi_Coly', 'Display Toko', 'Fisik Display Toko',
+    assert.deepStrictEqual(Object.keys(isiTpl[0]), ['Kategori', 'Satuan_Masuk', 'Isi_Coly', 'Kode', 'Nama_Barang', 'Display Toko', 'Fisik Display Toko',
       'Gudang Utama', 'Fisik Gudang Utama', 'Gudang BS', 'Fisik Gudang BS', 'Gudang Shopee', 'Fisik Gudang Shopee', 'Tanggal_Stok', 'Toko']);
     // Tampilan: kolom Fisik kuning muda, Nama_Barang & jumlah stok tebal (dicek dari isi file xlsx)
     {
@@ -297,7 +297,8 @@ function fileAccurate() {
         return { tebal: /<b\/>/.test(fonts[f] || ''), kuning: /FFF2CC/i.test(fills[fi] || '') };
       };
       assert.deepStrictEqual(gayaSel('A1'), { tebal: true, kuning: false }, 'judul kolom tebal');
-      assert.deepStrictEqual(gayaSel('D2'), { tebal: true, kuning: false }, 'Nama_Barang tebal');
+      assert.deepStrictEqual(gayaSel('E2'), { tebal: true, kuning: false }, 'Nama_Barang tebal');
+      assert.deepStrictEqual(gayaSel('C2'), { tebal: false, kuning: false }, 'Isi_Coly biasa');
       assert.deepStrictEqual(gayaSel('F2'), { tebal: true, kuning: false }, 'stok Display Toko tebal');
       assert.deepStrictEqual(gayaSel('G2'), { tebal: false, kuning: true }, 'Fisik Display Toko kuning');
       assert.deepStrictEqual(gayaSel('M2'), { tebal: false, kuning: true }, 'Fisik Gudang Shopee kuning');
