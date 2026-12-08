@@ -322,6 +322,8 @@ tr.low td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
 .found-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .big-code { font-family: var(--mono); font-size: 20px; font-weight: 700; letter-spacing: 1px; padding: 6px 0; }
 .conn-badge { padding: 8px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.4; }
+.conn-badge.clickable { cursor: pointer; }
+.conn-badge.clickable:hover { filter: brightness(1.15); }
 .conn-badge.on { background: var(--blue-bg); color: var(--t-blue); }
 .conn-badge.off { background: var(--red-bg); color: var(--t-red); font-weight: 600; }
 

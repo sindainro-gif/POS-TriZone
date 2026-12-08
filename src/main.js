@@ -561,6 +561,40 @@ function autoFindServer({ force = false } = {}) {
   return finding;
 }
 
+// Cari & pakai PC Server dari kotak status koneksi / layar login (semua pengguna, juga sebelum login).
+// Memakai port & kode pasangan yang tersimpan di komputer ini; hanya PC Server yang MENERIMA kode itu yang bisa dipakai,
+// jadi pengguna biasa tidak bisa menyambungkan PC Kasir ke komputer lain. Mode & kode pasangan tetap diatur Admin.
+function requireClientMode() {
+  if (!isClient()) throw userError('Cari PC Server hanya untuk komputer yang terhubung ke PC Server (PC Kasir / PC Gudang).');
+}
+async function findServersHere() {
+  requireClientMode();
+  const list = await findServers({ port: Number(device.server_port) || DEFAULT_PORT, key: device.pair_key, preferHost: device.server_host,
+    ...(testSubnets() ? { subnets: testSubnets() } : {}) });
+  return list.map((s) => ({ ...s, current: s.host === device.server_host }));
+}
+async function useServerHere({ host } = {}) {
+  requireClientMode();
+  const h = normalizeHost(host);
+  const port = Number(device.server_port) || DEFAULT_PORT;
+  try {
+    const c = createRemoteClient({ host: h, port, key: device.pair_key, timeout: 5000 });
+    await c.ping();
+    await c.rpc('meta', []);
+  } catch (err) {
+    throw userError(`PC Server di ${h} tidak bisa dipakai: ${err.message}`);
+  }
+  if (h !== device.server_host) {
+    const from = device.server_host;
+    device = saveDevice(DATA_DIR, { server_host: h });
+    remote.setHost(h);
+    serverMoved = { from, to: h, at: localNow() };
+    console.log(`[jaringan] PC Server dipilih pengguna: ${from} → ${h}`);
+  }
+  await pingGudang();
+  return { host: h, connected: online };
+}
+
 async function checkoutClient(a) {
   // Antrian lama dikirim dulu supaya urutan transaksi di PC gudang tetap
   if (online && offline.pending().length) await maintainOffline();
@@ -970,7 +1004,8 @@ const GUDANG = ['admin', 'gudang', 'manukan']; // Manukan = hak akses Gudang
 const RETUR = ['admin', 'gudang']; // Retur Barang: tanpa Manukan
 const KASIR = ['admin', 'kasir'];
 // Bisa dipanggil tanpa login
-const PUBLIC = new Set(['auth:status', 'auth:setup', 'auth:login', 'auth:logout', 'meta', 'app:status', 'app:info', 'demo:reset']);
+const PUBLIC = new Set(['auth:status', 'auth:setup', 'auth:login', 'auth:logout', 'meta', 'app:status', 'app:info', 'demo:reset',
+  'conn:find', 'conn:use']); // Cari PC Server: juga di layar login (PC Server tak terjangkau = login biasa mungkin gagal)
 // Perintah yang tidak tercantum hanya untuk Admin
 const ACCESS = {
   'settings:get': ALL, 'printer:list': ALL, 'stock:low': ALL, 'shift:get': ALL,
@@ -1060,6 +1095,8 @@ const handlers = {
     ...(testSubnets() ? { subnets: testSubnets() } : {}),
   }),
   'device:save': (a) => saveDeviceMode(a),
+  'conn:find': () => findServersHere(),
+  'conn:use': (a) => useServerHere(a),
   'device:newKey': () => { device = saveDevice(DATA_DIR, { server_pair_key: newPairKey() }); return deviceInfo(); },
   meta: () => viaGudang(() => svc.meta(), () => offline.meta()),
 

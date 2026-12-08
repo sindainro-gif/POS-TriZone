@@ -88,6 +88,20 @@ app.on('browser-window-created', (_e, win) => {
       console.log('PC Server pindah alamat:', JSON.stringify({ connected: moved.connected, server: moved.server, server_moved: moved.server_moved, savedHost, movedToast }));
       if (!moved.connected || savedHost !== '127.0.0.1' || !moved.server_moved || moved.server_moved.from !== '127.0.0.77' || moved.server_moved.to !== '127.0.0.1'
         || !/PC Server pindah alamat \(127\.0\.0\.77 → 127\.0\.0\.1\)/.test(movedToast)) throw new Error('PC Kasir tidak menemukan PC Server di alamat barunya');
+      // Cari PC Server tanpa Pengaturan (semua pengguna, juga sebelum login): daftar, Sambungkan hanya bila kode pasangan cocok
+      const cf = await run(`window.posBridge.call('conn:find')`);
+      const cuBad = await run(`window.posBridge.call('conn:use', { host: '127.0.0.77' })`);
+      const cuOk = await run(`window.posBridge.call('conn:use', { host: '127.0.0.1' })`);
+      await run(`openFindServer()`);
+      let fsText = '';
+      for (let i = 0; i < 30 && !/kode pasangan cocok/.test(fsText); i++) { await wait(500); fsText = await run(`(document.querySelector('#fsList') || {}).innerText || ''`); }
+      await shot('lan-00-cari-pc-server');
+      await run(`document.querySelector('#modalRoot .modal-foot .btn.primary').click()`);
+      console.log('cari PC Server (tanpa login):', JSON.stringify({ find: cf.ok ? cf.data.map((s) => [s.host, s.paired, s.current]) : cf.error, bad: cuBad.error, ok: cuOk.data, fsText: fsText.replace(/\s+/g, ' ') }));
+      if (!cf.ok || !cf.data.some((s) => s.host === '127.0.0.1' && s.paired && s.current) || cuBad.ok || !/tidak bisa dipakai/.test(cuBad.error)
+        || !cuOk.ok || !cuOk.data.connected || !/kode pasangan cocok/.test(fsText) || !/alamat yang dipakai sekarang/.test(fsText)) {
+        throw new Error('Cari PC Server di luar Pengaturan tidak sesuai');
+      }
       // Login kasir: akun diverifikasi di PC gudang
       const login = async () => {
         await run(`document.querySelector('#lgName').value='Kasir LAN'; document.querySelector('#lgPin').value='135790'; document.querySelector('#lgBtn').click();`);

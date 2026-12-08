@@ -3918,6 +3918,60 @@ function showLogin(status) {
   setTimeout(() => $('#lgName').focus(), 30);
 }
 
+// Cari PC Server (semua pengguna; juga di layar login): daftar PC Server di jaringan toko, yang kode pasangannya
+// cocok bisa langsung dipakai tanpa ke Pengaturan. Kode pasangan & mode komputer tetap diatur Admin.
+function openFindServer() {
+  const m = modal({
+    title: 'Cari PC Server',
+    wide: true,
+    body: `<p class="muted small" style="margin-top:0">Mencari komputer yang menjalankan POS mode Server di jaringan toko (Wi-Fi / kabel yang sama).
+        Yang bisa dipakai hanya PC Server dengan <b>kode pasangan</b> yang sama dengan komputer ini.</p>
+      <div id="fsStatus" class="small muted">Mencari… (± 5–15 detik)</div><div id="fsList" class="found-list"></div>`,
+    actions: [
+      { label: 'Cari Lagi', kind: 'ghost', onClick: () => search() },
+      { label: 'Tutup', kind: 'primary' },
+    ],
+  });
+  const el = m.el;
+  async function search() {
+    const st = $('#fsStatus', el);
+    const box = $('#fsList', el);
+    st.className = 'small muted';
+    st.textContent = 'Mencari… (± 5–15 detik)';
+    box.innerHTML = '';
+    let list;
+    try { list = await api('conn:find'); } catch (e) { st.className = 'small diff-neg'; st.textContent = e.message; return; }
+    if (!el.isConnected) return;
+    const paired = list.filter((s) => s.paired);
+    if (!list.length) {
+      st.className = 'small diff-neg';
+      st.innerHTML = `PC Server tidak ditemukan. Periksa:<br>• PC Server menyala dan aplikasi POS terbuka (mode Server)<br>
+        • Kedua komputer di Wi-Fi / jaringan yang <b>sama</b> (bukan Wi-Fi tamu)<br>• Di PC Server, jaringan Windows diatur <b>Private</b> (bukan Public)`;
+      return;
+    }
+    st.className = `small ${paired.length ? 'diff-pos' : 'diff-neg'}`;
+    st.textContent = paired.length ? `${num(list.length)} PC Server ditemukan.` : 'PC Server ditemukan, tetapi kode pasangannya tidak cocok dengan komputer ini. Minta Admin memeriksa kode pasangan di Pengaturan.';
+    box.innerHTML = list.map((s) => `<div class="found-item"><span><b class="mono">${esc(s.host)}</b> · ${esc(s.store_name || '-')}${s.version ? ` · versi ${esc(s.version)}` : ''}
+        ${s.paired ? ' <span class="badge floor ok">kode pasangan cocok</span>' : ' <span class="badge wh">kode pasangan beda</span>'}</span>
+        ${s.current ? '<span class="muted small">alamat yang dipakai sekarang</span>' : s.paired ? `<button class="btn sm primary" data-use="${esc(s.host)}">Sambungkan</button>` : ''}</div>`).join('');
+  }
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-use]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const r = await api('conn:use', { host: b.dataset.use });
+      m.close();
+      toast(r.connected ? `Tersambung ke PC Server ${r.host}.` : `Alamat PC Server diganti ke ${r.host}.`, r.connected ? 'ok' : 'warn', 6000);
+      refreshConnection();
+    } catch (err) { b.disabled = false; sound('err'); toast(err.message, 'err', 8000); }
+  });
+  search();
+}
+
+$('#connBadge').addEventListener('click', () => { if (state.mode === 'client') openFindServer(); });
+$('#lgFind').addEventListener('click', () => openFindServer());
+
 // Status koneksi ke PC Server (mode terhubung) / alamat server (mode server)
 async function refreshConnection() {
   const s = await api('app:status').catch(() => null);
@@ -3945,6 +3999,12 @@ async function refreshConnection() {
     b.innerHTML = `⚠ Terputus dari PC Server<br><span class="small">${esc(s.server)}</span>`;
   }
   if (!s.connected && s.finding) b.innerHTML += '<br><span class="small">Mencari PC Server di jaringan…</span>';
+  else if (!s.connected && s.mode === 'client') b.innerHTML += '<br><span class="small"><u>Klik untuk cari PC Server</u></span>';
+  // Kotak status bisa diklik (semua pengguna) untuk mencari PC Server
+  b.classList.toggle('clickable', s.mode === 'client');
+  b.title = s.mode === 'client' ? 'Klik untuk cari PC Server di jaringan toko' : '';
+  const lgFind = $('#lgFind');
+  if (lgFind) lgFind.classList.toggle('hidden', !(s.mode === 'client' && !s.connected));
   // PC Server pindah alamat IP dan ditemukan otomatis: beri tahu sekali
   if (s.server_moved && state.serverMovedAt !== s.server_moved.at) {
     toast(`PC Server pindah alamat (${s.server_moved.from} → ${s.server_moved.to}). Sambungan dipulihkan otomatis.`, 'ok', 8000);
