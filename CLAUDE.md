@@ -47,7 +47,8 @@ dalam **bahasa Indonesia** yang sederhana.
   `src/remote.js` (LAN), `src/offline.js` (mode darurat PC Kasir), `src/motherbase.js` (kiriman ke kantor).
 - Peran: `admin`, `gudang`, `manukan` (= gudang tanpa Retur Barang), `kasir`.
 - Variabel uji: `POS_DATA_DIR`, `POS_PRINT_TO_PDF` (nota / laci ke file), `POS_SAVE_DIR` (simpan tanpa dialog),
-  `POS_OPEN_FILE` (buka file tanpa dialog), `POS_NO_SHELL_OPEN`.
+  `POS_OPEN_FILE` (buka file tanpa dialog), `POS_NO_SHELL_OPEN`, `POS_FIND_SUBNETS` (awalan jaringan yang dipindai
+  saat PC Kasir mencari PC Server, mis. `127.0.0` di uji LAN), `POS_NO_AUTO_FIND=1` (matikan pencarian otomatis).
 
 ## Aturan isi
 - Layar pegawai **tidak menyebut "mother base"**; pakai kata "kantor".

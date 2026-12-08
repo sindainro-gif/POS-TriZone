@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { Database } = require('../src/db');
 const { createServices } = require('../src/services');
-const { startServer, createRemoteClient, newPairKey } = require('../src/remote');
+const { startServer, createRemoteClient, newPairKey, findServers, lanSubnets } = require('../src/remote');
 
 let passed = 0;
 async function t(name, fn) {
@@ -83,6 +83,49 @@ async function t(name, fn) {
   await t('svc proxy tidak dianggap Promise', async () => {
     const same = await Promise.resolve(svc);
     assert.strictEqual(same, svc);
+  });
+
+  // ---- PC Server pindah alamat IP: cari di jaringan, yang kode pasangannya cocok dipakai
+  const LOOP = [{ prefix: '127.0.0', own: [] }]; // 127.0.0.1–254 (server hanya di 127.0.0.1)
+
+  await t('cari PC Server: ketemu, nama toko & versi, kode pasangan cocok / beda', async () => {
+    const found = await findServers({ port, key, subnets: LOOP, timeout: 600 });
+    assert.deepStrictEqual(found, [{ host: '127.0.0.1', port, store_name: 'Toko Uji', version: '9.9.9', paired: true }]);
+    const other = await findServers({ port, key: key === '000000' ? '111111' : '000000', subnets: LOOP, timeout: 600 });
+    assert.deepStrictEqual(other.map((s) => [s.host, s.paired]), [['127.0.0.1', false]]);
+    assert.deepStrictEqual(await findServers({ port: port + 1 === 65536 ? port - 1 : port + 1, key, subnets: LOOP, timeout: 300 }), []);
+  });
+
+  await t('cari PC Server: alamat lama dicoba dulu, alamat sendiri dilewati, berhenti setelah ketemu', async () => {
+    const asked = [];
+    const probe = async (h) => { asked.push(h); if (h === '10.0.0.7') return { ok: true, app: 'POS Tri-Zone', store_name: 'X', version: '1' }; throw new Error('tidak ada'); };
+    const r = await findServers({ port, subnets: [{ prefix: '10.0.0', own: ['10.0.0.20'] }], preferHost: '10.0.0.99', concurrency: 1, probe });
+    assert.strictEqual(asked[0], '10.0.0.99');
+    assert.ok(!asked.includes('10.0.0.20') && asked.length === 253); // 254 − alamat sendiri; alamat lama tidak dicoba dua kali
+    assert.deepStrictEqual(r.map((s) => s.host), ['10.0.0.7']);
+    // Bukan aplikasi POS (mis. printer jaringan di port yang sama) → diabaikan
+    const notPos = await findServers({ port, subnets: [{ prefix: '10.0.1', own: [] }], probe: async () => ({ ok: true, app: 'Lain' }) });
+    assert.deepStrictEqual(notPos, []);
+  });
+
+  await t('jaringan komputer ini: awalan /24, tanpa 169.254 / loopback / IPv6', () => {
+    const ifaces = {
+      'Wi-Fi': [{ family: 'IPv4', address: '192.168.1.16', internal: false }, { family: 'IPv6', address: 'fe80::1', internal: false }],
+      Ethernet: [{ family: 'IPv4', address: '192.168.1.5', internal: false }],
+      'Ethernet 2': [{ family: 'IPv4', address: '169.254.181.247', internal: false }],
+      Loopback: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+      VPN: [{ family: 'IPv4', address: '10.8.0.2', internal: false }],
+    };
+    assert.deepStrictEqual(lanSubnets(ifaces), [{ prefix: '192.168.1', own: ['192.168.1.16', '192.168.1.5'] }, { prefix: '10.8.0', own: ['10.8.0.2'] }]);
+  });
+
+  await t('klien bisa pindah alamat tanpa dibuat ulang (setHost)', async () => {
+    const c = createRemoteClient({ host: '127.0.0.9', port, key, timeout: 1000 });
+    await assert.rejects(c.ping(1000), /Tidak terhubung/);
+    c.setHost('127.0.0.1');
+    assert.strictEqual(c.host, '127.0.0.1');
+    assert.strictEqual((await c.ping()).store_name, 'Toko Uji');
+    assert.ok(Array.isArray(await c.services.listProducts({})));
   });
 
   await t('server mati → pesan "Tidak terhubung"', async () => {

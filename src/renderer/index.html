@@ -638,8 +638,14 @@
             <div class="field"><label>Port</label><input id="mdPort" type="number" min="1024" max="65535"></div>
             <div class="field"><label>Kode Pasangan (6 digit)</label><input id="mdPair" maxlength="6" inputmode="numeric" placeholder="000000"></div>
           </div>
-          <button class="btn ghost" id="mdTest">Tes Koneksi</button>
-          <span id="mdTestResult" class="small" style="margin-left:10px"></span>
+          <div class="btn-row">
+            <button class="btn ghost" id="mdTest">Tes Koneksi</button>
+            <button class="btn ghost" id="mdFind" title="Cari PC Server di jaringan toko (bila alamat IP-nya berubah)">Cari PC Server</button>
+            <span id="mdTestResult" class="small" style="margin-left:6px"></span>
+          </div>
+          <div id="mdFound" class="found-list"></div>
+          <p class="muted small" style="margin-bottom:0">Bila alamat IP PC Server berubah (mis. setelah mati lampu), komputer ini <b>mencari PC Server sendiri</b>
+            di jaringan toko dan memakai alamat barunya — asalkan kode pasangannya sama.</p>
         </div>
         <div class="btn-row" style="margin-top:14px">
           <button class="btn primary" id="mdSave">Simpan &amp; Mulai Ulang Aplikasi</button>

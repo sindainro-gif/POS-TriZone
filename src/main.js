@@ -9,7 +9,7 @@ const { createServices, TEMPLATE_HEADERS, TEMPLATE_SAMPLE, RECEPTION_TEMPLATE_HE
 const reports = require('./reports');
 const { buildReceiptLines, buildReceiptRows, buildShiftRows, buildOrderRows, receiptFragment, receiptPage, FONT_SCALES } = require('./receipt');
 const { labelPages, labelPreview } = require('./labels');
-const { startServer, createRemoteClient, newPairKey, DEFAULT_PORT } = require('./remote');
+const { startServer, createRemoteClient, newPairKey, findServers, DEFAULT_PORT } = require('./remote');
 const { loadDevice, saveDevice, PRINTER_KEYS, MODES } = require('./device');
 const { createOfflineStore } = require('./offline');
 const { ROLE_LABEL } = require('./auth');
@@ -96,7 +96,7 @@ async function getSettings() {
 
 function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat()
-    .filter((i) => i && i.family === 'IPv4' && !i.internal)
+    .filter((i) => i && i.family === 'IPv4' && !i.internal && !/^169\.254\./.test(i.address)) // 169.254 = adaptor tanpa router
     .map((i) => i.address);
 }
 
@@ -509,8 +509,56 @@ async function pingGudang(timeout = 3000) {
     serverVersion = String(r.version || '');
     online = true;
   } catch (_) { online = false; }
+  if (online) offlineSince = 0;
+  else {
+    if (!offlineSince) offlineSince = Date.now();
+    if (Date.now() - offlineSince >= AUTO_FIND_AFTER_MS) autoFindServer();
+  }
   if (online) maintainOffline();
   return online;
+}
+
+// ---------------------------------------------------------------- PC Server pindah alamat IP
+// Alamat IP PC Server bisa berubah (mati lampu / router dinyalakan ulang). Bila PC Kasir terputus ≥ 20 detik, jaringan
+// toko dipindai (lihat findServers di remote.js). PC Server yang menerima KODE PASANGAN komputer ini = PC Server toko
+// ini → alamat barunya disimpan & dipakai tanpa perlu diketik ulang. Paling sering sekali per menit selama terputus.
+const AUTO_FIND_AFTER_MS = 20 * 1000;
+const AUTO_FIND_EVERY_MS = 60 * 1000;
+let offlineSince = 0;
+let finding = null;
+let lastFindAt = 0;
+let serverMoved = null; // { from, to, at } — ditampilkan sekali sebagai pemberitahuan di layar
+const isLoopback = (h) => /^(127\.|localhost$|::1$)/i.test(String(h || ''));
+// Uji otomatis: POS_FIND_SUBNETS='127.0.0' → yang dipindai awalan itu (juga alamat loopback)
+const testSubnets = () => (process.env.POS_FIND_SUBNETS ? process.env.POS_FIND_SUBNETS.split(',').map((p) => ({ prefix: p.trim(), own: [] })) : null);
+function autoFindServer({ force = false } = {}) {
+  if (!isClient() || DEMO || process.env.POS_NO_AUTO_FIND === '1' || (isLoopback(device.server_host) && !testSubnets())) return null;
+  if (finding) return finding;
+  if (!force && Date.now() - lastFindAt < AUTO_FIND_EVERY_MS) return null;
+  lastFindAt = Date.now();
+  finding = (async () => {
+    try {
+      const port = Number(device.server_port) || DEFAULT_PORT;
+      const hit = (await findServers({ port, key: device.pair_key, preferHost: device.server_host, stopWhenPaired: true, ...(testSubnets() ? { subnets: testSubnets() } : {}) }))
+        .find((s) => s.paired);
+      if (!hit) return null;
+      if (hit.host !== device.server_host) {
+        const from = device.server_host;
+        device = saveDevice(DATA_DIR, { server_host: hit.host });
+        remote.setHost(hit.host);
+        serverMoved = { from, to: hit.host, at: localNow() };
+        console.log(`[jaringan] PC Server pindah alamat: ${from} → ${hit.host}`);
+      }
+      return hit;
+    } catch (err) {
+      console.error('[jaringan] cari PC Server:', err.message);
+      return null;
+    } finally {
+      finding = null;
+    }
+  })();
+  finding.then((hit) => { if (hit) pingGudang(); });
+  return finding;
 }
 
 async function checkoutClient(a) {
@@ -826,6 +874,8 @@ async function connectionStatus() {
     base.version = APP_VERSION;
     base.server_version = serverVersion;
     base.version_mismatch = base.connected && serverVersion !== APP_VERSION;
+    base.finding = !!finding;
+    base.server_moved = serverMoved;
   }
   return base;
 }
@@ -1004,6 +1054,11 @@ const handlers = {
   },
   'device:get': () => deviceInfo(),
   'device:test': (a) => testConnection(a),
+  // Cari PC Server di jaringan toko (Pengaturan → Terhubung ke Server)
+  'device:findServers': async ({ port, key } = {}) => findServers({
+    port: normalizePort(port || device.server_port), key: String(key || device.pair_key || '').trim(), preferHost: device.server_host,
+    ...(testSubnets() ? { subnets: testSubnets() } : {}),
+  }),
   'device:save': (a) => saveDeviceMode(a),
   'device:newKey': () => { device = saveDevice(DATA_DIR, { server_pair_key: newPairKey() }); return deviceInfo(); },
   meta: () => viaGudang(() => svc.meta(), () => offline.meta()),
@@ -1292,6 +1347,7 @@ async function startup() {
     offline = createOfflineStore(DATA_DIR);
     // Cek cepat sebelum jendela dibuka: bila gudang mati, aplikasi langsung memakai data darurat
     await pingGudang(2000);
+    if (!online) autoFindServer({ force: true }); // mungkin PC Server pindah alamat saat komputer mati
     setInterval(() => pingGudang(), 15000);
     return;
   }

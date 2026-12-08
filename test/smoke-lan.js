@@ -17,7 +17,9 @@ const kasirDir = path.join(root, 'kasir');
 fs.mkdirSync(gudangDir, { recursive: true });
 fs.mkdirSync(kasirDir, { recursive: true });
 fs.writeFileSync(path.join(gudangDir, 'device.json'), JSON.stringify({ mode: 'server', server_port: PORT, server_pair_key: KEY }));
-fs.writeFileSync(path.join(kasirDir, 'device.json'), JSON.stringify({ mode: 'client', server_host: '127.0.0.1', server_port: PORT, pair_key: KEY }));
+// PC Kasir menyimpan alamat LAMA (PC Server pindah alamat): harus menemukan PC Server sendiri di 127.0.0.x
+fs.writeFileSync(path.join(kasirDir, 'device.json'), JSON.stringify({ mode: 'client', server_host: '127.0.0.77', server_port: PORT, pair_key: KEY }));
+process.env.POS_FIND_SUBNETS = '127.0.0';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,6 +72,22 @@ app.on('browser-window-created', (_e, win) => {
     try {
       win.setSize(1366, 820);
       await wait(1500);
+      // PC Server pindah alamat: PC Kasir mencari sendiri saat start, menyimpan alamat baru, memberi tahu di layar
+      let moved = null;
+      for (let i = 0; i < 30 && !(moved && moved.connected); i++) {
+        moved = (await run(`window.posBridge.call('app:status')`)).data;
+        if (!moved.connected) await wait(500);
+      }
+      // Layar menanyakan status tiap 10 detik; pemberitahuan tampil 8 detik
+      let movedToast = '';
+      for (let i = 0; i < 30 && !/pindah alamat/.test(movedToast); i++) {
+        movedToast = await run(`[...document.querySelectorAll('#toasts .toast')].map((t) => t.innerText).join(' | ')`);
+        if (!/pindah alamat/.test(movedToast)) await wait(500);
+      }
+      const savedHost = JSON.parse(fs.readFileSync(path.join(kasirDir, 'device.json'), 'utf8')).server_host;
+      console.log('PC Server pindah alamat:', JSON.stringify({ connected: moved.connected, server: moved.server, server_moved: moved.server_moved, savedHost, movedToast }));
+      if (!moved.connected || savedHost !== '127.0.0.1' || !moved.server_moved || moved.server_moved.from !== '127.0.0.77' || moved.server_moved.to !== '127.0.0.1'
+        || !/PC Server pindah alamat \(127\.0\.0\.77 → 127\.0\.0\.1\)/.test(movedToast)) throw new Error('PC Kasir tidak menemukan PC Server di alamat barunya');
       // Login kasir: akun diverifikasi di PC gudang
       const login = async () => {
         await run(`document.querySelector('#lgName').value='Kasir LAN'; document.querySelector('#lgPin').value='135790'; document.querySelector('#lgBtn').click();`);

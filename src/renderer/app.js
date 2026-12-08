@@ -3502,6 +3502,44 @@ const modeCard = (() => {
     }
   });
 
+  // Cari PC Server di jaringan toko: daftar komputer yang menjalankan POS mode Server, yang kode pasangannya cocok di atas
+  $('#mdFind').addEventListener('click', async () => {
+    const out = $('#mdTestResult');
+    const box = $('#mdFound');
+    const btn = $('#mdFind');
+    btn.disabled = true;
+    box.innerHTML = '';
+    out.className = 'small muted';
+    out.textContent = 'Mencari PC Server di jaringan toko… (± 5–15 detik)';
+    try {
+      const list = await api('device:findServers', { port: $('#mdPort').value, key: $('#mdPair').value });
+      if (!list.length) {
+        out.className = 'small diff-neg';
+        out.textContent = 'PC Server tidak ditemukan. Pastikan PC Server menyala, aplikasi POS terbuka dalam mode Server, jaringannya "Private" di Windows, dan kedua PC di Wi-Fi yang sama.';
+        return;
+      }
+      const paired = list.filter((s) => s.paired);
+      out.className = `small ${paired.length ? 'diff-pos' : 'muted'}`;
+      out.textContent = paired.length ? `✓ Ditemukan: ${paired[0].host}${paired.length > 1 ? ` (+${paired.length - 1} lainnya)` : ''}` : `${list.length} PC Server ditemukan, tetapi kode pasangannya tidak cocok.`;
+      box.innerHTML = list.map((s) => `<div class="found-item"><span><b class="mono">${esc(s.host)}</b> · ${esc(s.store_name || '-')}${s.version ? ` · versi ${esc(s.version)}` : ''}
+          ${s.paired ? ' <span class="badge floor ok">kode pasangan cocok</span>' : ' <span class="badge wh">kode pasangan beda</span>'}</span>
+          <button class="btn sm" data-use="${esc(s.host)}">Pakai alamat ini</button></div>`).join('');
+      if (paired.length === 1 && $('#mdHost').value.trim() !== paired[0].host) {
+        $('#mdHost').value = paired[0].host;
+        toast(`Alamat PC Server diisi: ${paired[0].host}. Tekan Simpan & Mulai Ulang Aplikasi.`, 'ok', 6000);
+      }
+    } catch (e) {
+      out.className = 'small diff-neg';
+      out.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
+  $('#mdFound').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-use]');
+    if (!b) return;
+    $('#mdHost').value = b.dataset.use;
+    toast(`Alamat PC Server diisi: ${b.dataset.use}. Tekan Simpan & Mulai Ulang Aplikasi.`, 'ok', 5000);
+  });
+
   $('#mdSave').addEventListener('click', async () => {
     const mode = selected();
     const msg = {
@@ -3905,6 +3943,12 @@ async function refreshConnection() {
   } else {
     b.className = 'conn-badge off';
     b.innerHTML = `⚠ Terputus dari PC Server<br><span class="small">${esc(s.server)}</span>`;
+  }
+  if (!s.connected && s.finding) b.innerHTML += '<br><span class="small">Mencari PC Server di jaringan…</span>';
+  // PC Server pindah alamat IP dan ditemukan otomatis: beri tahu sekali
+  if (s.server_moved && state.serverMovedAt !== s.server_moved.at) {
+    toast(`PC Server pindah alamat (${s.server_moved.from} → ${s.server_moved.to}). Sambungan dipulihkan otomatis.`, 'ok', 8000);
+    state.serverMovedAt = s.server_moved.at;
   }
   // Versi aplikasi PC Kasir ≠ PC Server (mis. baru satu komputer yang di-update): peringatkan, transaksi tetap jalan
   if (s.version_mismatch) {
