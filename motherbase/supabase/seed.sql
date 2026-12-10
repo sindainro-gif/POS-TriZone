@@ -36,3 +36,7 @@ on conflict (kunci) do nothing;
 -- Markup harga jual kantor ke toko tidak disimpan di repo (repo ini publik).
 -- Isi langsung di database, mis. untuk 10%:
 --   insert into pengaturan values ('markup_jual_ke_toko', '0.10');
+
+-- Keuangan (migrasi 28): uji coba Pamulang, pembukuan mulai 12 Desember 2026
+insert into keuangan_toko (kode_toko, tanggal_mulai) values ('PAM', '2026-12-12')
+on conflict (kode_toko) do nothing;

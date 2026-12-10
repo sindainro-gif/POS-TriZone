@@ -958,6 +958,114 @@ function fileAccurate() {
     await page.click('.modal .tutup');
     ok('master barang: import Excel (unduh template & master, ubah, pratinjau, simpan; kesalahan per baris menahan simpan)');
 
+    // Keuangan (owner): Tropodo diaktifkan sejak penjualan / pesanan pertama supaya ada jurnal otomatis
+    await db(`insert into keuangan_toko (kode_toko, tanggal_mulai)
+      select 'TRP', least(min(p.tanggal), (select min(mb.tgl_wib(dibuat_at)) from pesanan_toko where kode_toko = 'TRP')) from penjualan p where p.kode_toko = 'TRP'`);
+    const angkaRp = (s) => Number(String(s).replace(/[^\d-]/g, ''));
+    const nilaiAkun = async (kode) => angkaRp(await page.textContent(`#kuIsi tr[data-akun="${kode}"] td.num`));
+    const saldoDb = async (kode, per) => Number((await db("select coalesce(sum(debit - kredit), 0) as n from mb.jurnal_baris_toko('TRP', $1) where akun = $2", [per, kode]))[0].n);
+    await buka('keuangan');
+    await page.waitForSelector('#kuToko');
+    assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM'], 'toko keuangan aktif, urut toko');
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'pengaturan']);
+    await page.waitForSelector('#kuIsi .alert.ok');
+    assert.match(await page.textContent('#kuInfo'), /Saldo awal Tropodo .* belum diisi/);
+    // Saldo awal: Kas Besar + Bank BTN − Utang Usaha → selisih ke Ekuitas Saldo Awal
+    await page.click('#kuTab [data-t="pengaturan"]');
+    await page.waitForSelector('#kuSa tr[data-akun="1101"] .saD');
+    await page.fill('#kuSa tr[data-akun="1101"] .saD', '1.000.000');
+    await page.fill('#kuSa tr[data-akun="1104"] .saD', '2.500.000');
+    await page.fill('#kuSa tr[data-akun="2101"] .saK', '1500000');
+    assert.strictEqual(angkaRp(await page.textContent('#kuSaEqK')), 2000000);
+    assert.strictEqual(await page.textContent('#kuSaTD'), await page.textContent('#kuSaTK'));
+    await page.click('#kuSimpanSa');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Saldo awal disimpan/);
+    await tungguDb(`select string_agg(b.akun || ':' || b.debit::int || ':' || b.kredit::int, ',' order by b.baris_ke) as s
+      from jurnal j join jurnal_baris b on b.jurnal_id = j.id where j.kode_toko = 'TRP' and j.jenis = 'saldo_awal' and j.dibatalkan_at is null`,
+    ['1101:1000000:0,1104:2500000:0,2101:0:1500000,3102:0:2000000']);
+    assert.strictEqual((await page.textContent('#kuInfo')).trim(), '');
+    // Neraca: seimbang, Kas Besar = saldo awal + jurnal penjualan & deposit, Ekuitas Saldo Awal terisi; unduh Excel
+    await page.click('#kuTab [data-t="neraca"]');
+    await page.waitForSelector('#kuIsi tr[data-akun="3102"]');
+    const perKu = await page.inputValue('#kuPer');
+    assert.match(await page.textContent('#kuIsi .alert'), /Neraca seimbang/);
+    const kasKu = await saldoDb('1101', perKu);
+    // Bank BTN = saldo awal + penjualan Transfer (rekening penerima Transfer bawaan)
+    const btnKu = await saldoDb('1104', perKu);
+    const transferTrp = Number((await db("select coalesce(sum(subtotal), 0) as n from penjualan where kode_toko = 'TRP' and mb.kelompok_metode(metode_bayar) = 'TRANSFER' and tanggal <= $1", [perKu]))[0].n);
+    assert.ok(kasKu > 1000000, `kas ${kasKu}`);
+    assert.strictEqual(btnKu, 2500000 + transferTrp);
+    assert.deepStrictEqual([await nilaiAkun('1101'), await nilaiAkun('1104'), await nilaiAkun('2101'), await nilaiAkun('3102')], [Math.round(kasKu), Math.round(btnKu), 1500000, 2000000]);
+    await shot('13-keuangan-neraca');
+    const [xlsNer] = await Promise.all([page.waitForEvent('download'), page.click('#kuUnduh')]);
+    assert.match(xlsNer.suggestedFilename(), /^Neraca_TRP_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const aoaNer = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsNer.path()).Sheets.Neraca, { header: 1, defval: '' });
+    assert.strictEqual(aoaNer.find((r) => r[0] === '1101')[2], kasKu);
+    const jmlNer = (judul) => aoaNer.find((r) => r[1] === judul)[2];
+    assert.strictEqual(jmlNer('JUMLAH ASET'), jmlNer('JUMLAH LIABILITAS DAN EKUITAS'));
+    // Jurnal manual: tidak seimbang ditolak, seimbang disimpan
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.click('#kuBaru');
+    await page.waitForSelector('#jBaris .jAkun');
+    await page.fill('#jKet', 'Bayar listrik Desember');
+    await page.locator('#jBaris tr').nth(0).locator('.jAkun').selectOption('6103');
+    await page.locator('#jBaris tr').nth(0).locator('.jD').fill('350.000');
+    await page.locator('#jBaris tr').nth(1).locator('.jAkun').selectOption('1101');
+    await page.locator('#jBaris tr').nth(1).locator('.jK').fill('300000');
+    assert.match(await page.textContent('#jTotal'), /selisih/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/belum sama/);
+    await page.locator('#jBaris tr').nth(1).locator('.jK').fill('350000');
+    assert.match(await page.textContent('#jTotal'), /seimbang/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Jurnal JM-\d{5} disimpan/);
+    await tungguDb("select count(*)::int as n from jurnal where kode_toko = 'TRP' and jenis = 'memorial' and keterangan = 'Bayar listrik Desember' and dibatalkan_at is null", [1]);
+    // Laba Rugi: penjualan di jurnal = omzet menu Penjualan; klik akun → Buku Besar
+    await page.click('#kuTab [data-t="labarugi"]');
+    await page.waitForSelector('#kuIsi tr[data-akun="6103"]');
+    assert.match(await page.textContent('#kuIsi .alert'), /\(sama\)/);
+    assert.strictEqual(await nilaiAkun('6103'), 350000);
+    await page.click('#kuIsi tr[data-akun="6103"]');
+    await page.waitForFunction(() => /Buku Besar 6103/.test(document.querySelector('#kuJudul')?.textContent || ''));
+    await page.waitForSelector('#kuIsi tbody tr:has-text("Bayar listrik Desember")');
+    assert.strictEqual(await page.$eval('#kuTab button.aktif', (b) => b.dataset.t), 'bukubesar');
+    // Batal jurnal manual (owner, dengan alasan): tetap tampil dengan tanda dibatalkan
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.selectOption('#kuSumber', 'manual');
+    await page.waitForSelector('#kuIsi [data-batal]');
+    await page.click('#kuIsi [data-batal]');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/Isi alasannya/);
+    await page.fill('#kuAlasan', 'Salah tanggal');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/Jurnal dibatalkan/);
+    await page.waitForSelector('#kuIsi .pill.bad:has-text("Dibatalkan")');
+    await tungguDb("select alasan_batal from jurnal where kode_toko = 'TRP' and jenis = 'memorial'", ['Salah tanggal']);
+    await shot('13b-keuangan-jurnal');
+    ok('keuangan (owner): toko aktif, saldo awal (selisih ke Ekuitas Saldo Awal), neraca seimbang & Excel, jurnal manual (harus seimbang), laba rugi = omzet Penjualan, klik akun → buku besar, batal jurnal dengan alasan');
+
+    // Keuangan (admin kantor): bisa melihat dan membuat jurnal, saldo awal & batal jurnal hanya owner
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('admin@contoh.local', 'admin123');
+    assert.ok((await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h))).includes('keuangan'));
+    await buka('keuangan');
+    await page.waitForSelector('#kuIsi .alert.ok');
+    await page.click('#kuTab [data-t="pengaturan"]');
+    await page.waitForSelector('#kuSa tr[data-akun="1101"] .saD');
+    assert.match(await page.textContent('#kuIsi'), /Hanya owner yang bisa mengubah saldo awal/);
+    assert.strictEqual(await page.inputValue('#kuSa tr[data-akun="1101"] .saD'), '1.000.000');
+    assert.deepStrictEqual([await page.$eval('#kuSa tr[data-akun="1101"] .saD', (i) => i.disabled), await page.locator('#kuSimpanSa').count()], [true, 0]);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.waitForSelector('#kuBaru');
+    await page.waitForSelector('#kuIsi tbody tr');
+    assert.strictEqual(await page.locator('#kuIsi [data-batal]').count(), 0, 'admin kantor tidak bisa membatalkan jurnal');
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('owner@contoh.local', 'owner123');
+    ok('keuangan (admin kantor): melihat neraca & jurnal, saldo awal terkunci, tanpa tombol batal jurnal');
+
     assert.strictEqual(await page.locator('.nav a[data-h="principal"]').count(), 0, 'menu Principal sudah dihapus');
     await buka('asisten');
     await page.click('#aiBaru');
@@ -1034,7 +1142,11 @@ function fileAccurate() {
     await page.fill('#sbBaru2', 'rahasia-baru-1');
     await page.click('#sbBtn');
     await page.waitForSelector('#isi .page-head');
-    assert.ok((await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h))).includes('stok'));
+    const menuGudang = await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h));
+    assert.ok(menuGudang.includes('stok') && !menuGudang.includes('keuangan'), menuGudang.join(','));
+    await page.goto(`${BASE}/#keuangan`);
+    await page.waitForSelector('#isi .page-head');
+    assert.match(await page.textContent('#isi h1'), /Ringkasan/, 'gudang: #keuangan dialihkan');
     await keluar();
     await loginSebagai('gudang.baru@contoh.local', 'sementara123');
     await page.waitForFunction(() => /salah/.test(document.querySelector('#lgErr').textContent));
@@ -1119,9 +1231,11 @@ function fileAccurate() {
     await page.click('.nav a[data-h="ringkasan"]');
     await page.waitForSelector('#rkToko tbody tr');
     assert.deepStrictEqual(await page.$$eval('#rkToko tbody tr td:first-child b', (x) => x.map((e) => e.textContent)), ['TRP']);
-    await page.goto(`${BASE}/#pembelian`);
-    await page.waitForSelector('#isi .page-head');
-    assert.match(await page.textContent('#isi h1'), /Ringkasan/);
+    for (const h of ['pembelian', 'keuangan']) {
+      await page.goto(`${BASE}/#${h}`);
+      await page.waitForSelector('#isi .page-head');
+      assert.match(await page.textContent('#isi h1'), /Ringkasan/, `pemilik toko: #${h} dialihkan`);
+    }
     await shot('11-pemilik-toko');
     ok('pemilik toko: menu terbatas, hanya data TRP, halaman kantor tidak bisa dibuka');
 
@@ -1130,7 +1244,7 @@ function fileAccurate() {
     await page.waitForSelector('#lgEmail');
     await masuk('staf.tropodo@contoh.local', 'staf123');
     assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['stok', 'laporan']);
-    for (const h of ['ringkasan', 'penjualan', 'pesanan', 'asisten', 'pembelian']) {
+    for (const h of ['ringkasan', 'penjualan', 'pesanan', 'asisten', 'pembelian', 'keuangan']) {
       await page.goto(`${BASE}/#${h}`);
       await page.waitForSelector('#isi .page-head');
       assert.match(await page.textContent('#isi h1'), /^Stok$/, `#${h} dialihkan`);

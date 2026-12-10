@@ -73,6 +73,46 @@ function fileAccurate() {
   assert.ok(rusak.masalah.some((m) => /total 4/.test(m)));
   ok('total DO yang tidak cocok dilaporkan');
 
+
+  // ---------------------------------------------------------------- 1b. Keuangan (tanpa database): susun neraca & laba rugi, cek jurnal
+  const KU = require('../web/lib/keuangan');
+  assert.deepStrictEqual(['1.500.000', '1500000', '1.500.000,50', '2500.5', '', 'Rp 7.000', 'abc'].map(KU.angka), [1500000, 1500000, 1500000.5, 2500.5, 0, 7000, NaN]);
+  const akunUji = (kode, nama, kelompok, jenis, saldo_normal, saldo) => ({ kode, nama, kelompok, jenis, saldo_normal, saldo });
+  const ner = KU.susunNeraca({ akun: [akunUji('1101', 'Kas Besar', 'Kas dan Setara Kas', 'aset', 'D', 700000), akunUji('1104', 'Bank BTN', 'Kas dan Setara Kas', 'aset', 'D', 0),
+    akunUji('1501', 'Inventaris', 'Aset Tidak Lancar', 'aset', 'D', 1200000), akunUji('1509', 'Akumulasi Penyusutan', 'Aset Tidak Lancar', 'aset', 'K', 200000),
+    akunUji('2101', 'Utang Usaha', 'Utang Usaha', 'liabilitas', 'K', 400000), akunUji('2201', 'Uang Muka Pelanggan', 'Liabilitas Jangka Pendek Lainnya', 'liabilitas', 'K', 0),
+    akunUji('3102', 'Ekuitas Saldo Awal', 'Ekuitas', 'ekuitas', 'K', 1000000)], laba_tahun_ini: 300000, laba_tahun_lalu: 0 });
+  assert.deepStrictEqual([ner.totalAset, ner.totalLiabilitas, ner.totalEkuitas, ner.totalKanan, ner.selisih], [1700000, 400000, 1300000, 1700000, 0]);
+  assert.deepStrictEqual(ner.aset.map((g) => [g.kelompok, g.akun.map((a) => a.kode), g.total]), [['Kas dan Setara Kas', ['1101'], 700000], ['Aset Tidak Lancar', ['1501', '1509'], 1000000]]);
+  assert.deepStrictEqual(ner.ekuitas[0].akun.map((a) => [a.nama, a.nilai]), [['Ekuitas Saldo Awal', 1000000], ['Laba Tahun Berjalan', 300000]]);
+  assert.strictEqual(KU.susunNeraca({ akun: [akunUji('1101', 'Kas', 'Kas', 'aset', 'D', 5)], laba_tahun_ini: 0 }).selisih, 5);
+  assert.strictEqual(KU.susunNeraca({ akun: [akunUji('1104', 'BTN', 'Kas', 'aset', 'D', 0)] }, { tampilNol: true }).aset[0].akun.length, 1);
+  const lr = KU.susunLabaRugi({ omzet_penjualan: 1000000, akun: [
+    { kode: '4101', nama: 'Penjualan Toko', kelompok: 'Pendapatan', jenis: 'pendapatan', nilai: 1000000 },
+    { kode: '4201', nama: 'Pendapatan Lain', kelompok: 'Pendapatan Lain', jenis: 'pendapatan', nilai: 50000 },
+    { kode: '5101', nama: 'HPP', kelompok: 'Harga Pokok Penjualan', jenis: 'hpp', nilai: 600000 },
+    { kode: '6102', nama: 'Sewa', kelompok: 'Biaya Operasional', jenis: 'biaya', nilai: 150000 },
+    { kode: '7101', nama: 'Pajak Penghasilan', kelompok: 'Pajak Penghasilan', jenis: 'biaya', nilai: 5000 },
+    { kode: '6103', nama: 'Listrik', kelompok: 'Biaya Operasional', jenis: 'biaya', nilai: 0 }] });
+  assert.deepStrictEqual([lr.labaKotor, lr.labaUsaha, lr.labaSebelumPajak, lr.labaBersih, lr.cocok, lr.biaya.akun.length], [400000, 250000, 300000, 295000, true, 1]);
+  const jr = KU.cekJurnal([{ akun: '6102', debit: '150.000' }, { akun: '1101', kredit: '150000' }, { akun: '', debit: '' }]);
+  assert.deepStrictEqual([jr.error, jr.baris.length, jr.debit, jr.seimbang], ['', 2, 150000, true]);
+  assert.match(KU.cekJurnal([{ akun: '6102', debit: '150.000' }, { akun: '1101', kredit: '100000' }]).error, /belum sama/);
+  assert.match(KU.cekJurnal([{ akun: '6102', debit: '1', kredit: '1' }, { akun: '1101', kredit: '1' }]).error, /Baris 1/);
+  assert.match(KU.cekJurnal([{ akun: '', debit: '5' }, { akun: '1101', kredit: '5' }]).error, /pilih akun/);
+  assert.strictEqual(KU.cekJurnal([{ akun: '1101', debit: '500000' }], { harusSeimbang: false }).selisih, 500000);
+  // Form saldo awal: akun yang dibiarkan kosong dilewati, pesan menyebut nama akun
+  const saForm = [{ akun: '1101', debit: '1.000.000', kredit: '' }, { akun: '1102', debit: '', kredit: '' }, { akun: '2101', debit: '', kredit: '400000' }];
+  assert.match(KU.cekJurnal(saForm, { harusSeimbang: false }).error, /Baris 2: nilainya belum diisi/);
+  const saOk = KU.cekJurnal(saForm, { harusSeimbang: false, lewatiKosong: true });
+  assert.deepStrictEqual([saOk.error, saOk.baris.map((b) => b.akun), saOk.selisih], ['', ['1101', '2101'], 600000]);
+  assert.match(KU.cekJurnal([{ akun: '1102', label: 'Akun 1102 QRIS', debit: '5', kredit: '5' }], { harusSeimbang: false, lewatiKosong: true }).error, /^Akun 1102 QRIS: isi debit atau kredit saja/);
+  assert.deepStrictEqual(KU.saldoBerjalan({ akun: { saldo_normal: 'K' }, saldo_awal: 100, baris: [{ debit: 0, kredit: 50 }, { debit: 30, kredit: 0 }] }).map((b) => b.saldo), [150, 120]);
+  const aoa = KU.aoaNeraca(ner, { toko: 'PAM Pamulang', per: '31 Des 2026' });
+  assert.deepStrictEqual(aoa[aoa.length - 1], ['', 'JUMLAH LIABILITAS DAN EKUITAS', 1700000]);
+  assert.ok(KU.aoaLabaRugi(lr, { toko: 'PAM', dari: 'a', sampai: 'b' }).some((r) => r[1] === 'LABA BERSIH' && r[2] === 295000));
+  ok('keuangan: neraca seimbang (akumulasi penyusutan mengurangi aset, laba berjalan di ekuitas), laba rugi bertingkat, cek jurnal manual, angka 1.500.000');
+
   const PSQL = process.env.MB_PSQL;
   if (!PSQL) { console.log(`\n${lulus} uji lulus (database dilewati; isi MB_PSQL untuk uji lengkap)`); return; }
 
@@ -85,7 +125,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1010,6 +1050,78 @@ function fileAccurate() {
   assert.strictEqual(mKembali.jumlah, skuKat.length);
   assert.strictEqual(T.getProduct('UJ-KESET').unit_price, masterHarga('UJ-KESET'));
   ok('harga per toko: satu harga untuk satu kategori di toko itu (toko & kategori lain tetap harga master), dikirim ulang ke toko yang sudah sinkron hanya saat aturan berubah, dikosongkan = harga master, hanya owner & admin kantor, isian salah ditolak');
+
+  // ---------------------------------------------------------------- Keuangan: jurnal otomatis, saldo awal, jurnal manual, neraca
+  const mulaiKu = q(`select least(min(p.tanggal), (select min(mb.tgl_wib(dibuat_at)) from pesanan_toko where kode_toko = 'TRP')) from penjualan p where p.kode_toko = 'TRP'`);
+  const hariKu = q('select mb.tgl_wib(now()) + 1');
+  const PEMILIK_MLG = '00000000-0000-0000-0000-00000000000a';
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_neraca('TRP', '${hariKu}')`), /belum aktif/);
+  q(`insert into keuangan_toko (kode_toko, tanggal_mulai) values ('TRP', '${mulaiKu}')`);
+  const ku = (uid, fn, ...a) => JSON.parse(sebagai(uid, `select public.${fn}(${a.join(', ')})`));
+  assert.throws(() => sebagai(PEMILIK_MLG, `select public.keuangan_neraca('TRP', '${hariKu}')`), /owner dan admin kantor/);
+  assert.throws(() => sebagai(PEMILIK_MLG, 'select public.keuangan_toko_aktif()'), /owner dan admin kantor/);
+  assert.strictEqual(sebagai(PEMILIK_MLG, 'select count(*) from jurnal'), '0'); // RLS tanpa policy
+  assert.deepStrictEqual(ku(ADMIN, 'keuangan_toko_aktif').map((t) => [t.kode_toko, t.tanggal_mulai, t.saldo_awal_ada]).sort(), [['PAM', '2026-12-12', false], ['TRP', mulaiKu, false]]);
+  // Saldo awal: hanya owner, hanya akun neraca, selisih otomatis ke 3102
+  const saBaris = [{ akun: '1101', debit: 500000 }, { akun: '1301', debit: 2000000 }, { akun: '2101', kredit: 1500000 }];
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_simpan_saldo_awal('TRP', ${lit(saBaris)})`), /Hanya owner/);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_simpan_saldo_awal('TRP', ${lit([{ akun: '4101', kredit: 5 }])})`), /akun laba rugi/);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_simpan_saldo_awal('TRP', ${lit([{ akun: '1101', debit: 5, kredit: 5 }])})`), /salah satu/);
+  sebagai(OWNER, `select public.keuangan_simpan_saldo_awal('TRP', ${lit([{ akun: '1101', debit: 1 }])})`);
+  sebagai(OWNER, `select public.keuangan_simpan_saldo_awal('TRP', ${lit(saBaris)})`); // mengganti yang lama
+  assert.strictEqual(q("select count(*) || '|' || count(*) filter (where dibatalkan_at is null) from jurnal where kode_toko = 'TRP' and jenis = 'saldo_awal'"), '2|1');
+  const sa = ku(ADMIN, 'keuangan_saldo_awal', "'TRP'");
+  assert.deepStrictEqual(sa.baris.map((b) => [b.akun, Number(b.debit), Number(b.kredit)]), [['1101', 500000, 0], ['1301', 2000000, 0], ['2101', 0, 1500000], ['3102', 0, 1000000]]);
+  // Jurnal manual (admin boleh), harus seimbang dan tidak sebelum tanggal mulai
+  const sewa = [{ akun: '6102', debit: 300000, catatan: 'Sewa Desember' }, { akun: '1101', kredit: 300000 }];
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_buat_jurnal('TRP', '${hariKu}', 'Sewa', ${lit([sewa[0], { akun: '1101', kredit: 1 }])})`), /belum sama/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_buat_jurnal('TRP', date '${mulaiKu}' - 1, 'Sewa', ${lit(sewa)})`), /sebelum tanggal mulai/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_buat_jurnal('TRP', '${hariKu}', ' ', ${lit(sewa)})`), /Keterangan/);
+  sebagai(ADMIN, `select public.keuangan_buat_jurnal('TRP', '${hariKu}', 'Bayar sewa', ${lit(sewa)})`);
+  const idSalah = sebagai(ADMIN, `select public.keuangan_buat_jurnal('TRP', '${hariKu}', 'Salah catat', ${lit([{ akun: '6103', debit: 99000 }, { akun: '1101', kredit: 99000 }])})`);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_batal_jurnal(${idSalah}, 'salah')`), /Hanya owner/);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_batal_jurnal(${idSalah}, '')`), /Alasan/);
+  sebagai(OWNER, `select public.keuangan_batal_jurnal(${idSalah}, 'Salah akun')`);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_batal_jurnal(${idSalah}, 'lagi')`), /sudah dibatalkan/);
+  // Neraca seimbang; Kas Besar = saldo awal + penjualan tunai − sewa (deposit masuk lalu dipakai / dikembalikan = 0); Uang Muka Pelanggan 0
+  const nerKu = ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`);
+  const saldo = Object.fromEntries(nerKu.akun.map((a) => [a.kode, Number(a.saldo)]));
+  const tunai = Number(q("select coalesce(sum(subtotal), 0) from penjualan where kode_toko = 'TRP' and mb.kelompok_metode(metode_bayar) = 'TUNAI'"));
+  const qris = Number(q("select coalesce(sum(subtotal), 0) from penjualan where kode_toko = 'TRP' and mb.kelompok_metode(metode_bayar) = 'QRIS'"));
+  const transfer = Number(q("select coalesce(sum(subtotal), 0) from penjualan where kode_toko = 'TRP' and mb.kelompok_metode(metode_bayar) = 'TRANSFER'"));
+  assert.deepStrictEqual([saldo['1101'], saldo['1102'], saldo['1104'], saldo['2201'], saldo['1301'], saldo['3102']], [500000 + tunai - 300000, qris, transfer, 0, 2000000, 1000000]);
+  const NK = require('../web/lib/keuangan');
+  const susun = NK.susunNeraca(nerKu);
+  assert.strictEqual(susun.selisih, 0, JSON.stringify(susun));
+  const omzetTrp = Number(q("select sum(omzet) from public.laporan_harian('2000-01-01', '2100-01-01', 'TRP')"));
+  assert.strictEqual(Number(nerKu.laba_tahun_ini) + Number(nerKu.laba_tahun_lalu), omzetTrp - 300000);
+  // Laba rugi: Penjualan Toko = omzet menu Penjualan (pembatalan nota sudah mengurangi)
+  const lrKu = ku(ADMIN, 'keuangan_laba_rugi', "'TRP'", `'${mulaiKu}'`, `'${hariKu}'`);
+  const lrS = NK.susunLabaRugi(lrKu);
+  assert.deepStrictEqual([lrS.penjualanJurnal, lrS.omzetPenjualan, lrS.cocok, lrS.labaBersih], [omzetTrp, omzetTrp, true, omzetTrp - 300000]);
+  // Buku besar Uang Muka Pelanggan: 2 deposit masuk, 1 dipakai, 1 dikembalikan
+  const bb = ku(ADMIN, 'keuangan_buku_besar', "'TRP'", "'2201'", `'${mulaiKu}'`, `'${hariKu}'`);
+  assert.deepStrictEqual(bb.baris.map((b) => [Number(b.debit), Number(b.kredit)]).sort(), [[0, 10000], [0, 5000], [10000, 0], [5000, 0]].sort());
+  assert.ok(bb.baris.some((b) => /dikembalikan/.test(b.keterangan)) && bb.baris.some((b) => /diambil/.test(b.keterangan)));
+  // Daftar jurnal: yang dibatalkan ikut tampil dengan tanda batal, debit = kredit per jurnal
+  const jrn = ku(ADMIN, 'keuangan_jurnal', "'TRP'", `'${mulaiKu}'`, `'${hariKu}'`);
+  assert.ok(jrn.some((j) => j.jurnal_id === Number(idSalah) && j.batal && j.alasan_batal === 'Salah akun'));
+  assert.ok(jrn.some((j) => j.sumber === 'penjualan') && jrn.some((j) => j.sumber === 'saldo_awal'));
+  for (const j of jrn) assert.strictEqual(j.baris.reduce((s, b) => s + Number(b.debit) - Number(b.kredit), 0), 0, JSON.stringify(j));
+  // Pengaturan: transfer ke BCA; tanggal mulai tidak boleh melewati jurnal manual
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_atur_toko('TRP', '${mulaiKu}', '1103')`), /Hanya owner/);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_atur_toko('TRP', date '${hariKu}' + 1, '1103')`), /jurnal manual sebelum/);
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_atur_toko('TRP', '${mulaiKu}', '1101')`), /BCA atau Bank BTN/);
+  sebagai(OWNER, `select public.keuangan_atur_toko('TRP', '${mulaiKu}', '1103')`);
+  const ner2 = Object.fromEntries(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`).akun.map((a) => [a.kode, Number(a.saldo)]));
+  assert.deepStrictEqual([ner2['1103'], ner2['1104']], [transfer, 0]);
+  assert.match(sebagai(ADMIN, 'select public.keuangan_daftar_akun()'), /"kode": "1101"/);
+  // Riwayat stok toko yang keuangannya aktif tidak dibersihkan setelah 7 hari
+  q(`insert into stok_toko_riwayat (kode_toko, sku, per_waktu, display, gudang, bs, shopee) values
+     ('TRP', 'UJ-KESET', now() - interval '40 days', 1, 0, 0, 0), ('TRP', 'UJ-KESET', now() - interval '30 days', 2, 0, 0, 0)`);
+  q("select mb.catat_riwayat_stok('TRP', now())");
+  assert.strictEqual(q("select count(*) from stok_toko_riwayat where kode_toko = 'TRP' and per_waktu < now() - interval '20 days'"), '2');
+  ok('keuangan: hanya owner & admin, jurnal penjualan & deposit otomatis, saldo awal (selisih ke ekuitas), jurnal manual & batal, neraca seimbang, penjualan = menu Penjualan, riwayat stok permanen');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

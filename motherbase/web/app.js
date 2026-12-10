@@ -1,5 +1,5 @@
 'use strict';
-/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor */
+/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor, MbKeuangan */
 // Mother Base — aplikasi web kantor. Tanpa proses build: satu file, supabase-js & SheetJS dari CDN.
 // Semua data dibaca dengan login pengguna; Row Level Security di database yang membatasi akses.
 
@@ -142,6 +142,8 @@ const isOwner = () => peran() === 'owner';
 // Staf toko: satu toko, hanya Stok & Barang dan laporan barang (tanpa penjualan / uang)
 const isStafToko = () => peran() === 'staf_toko';
 const PERAN_TOKO = ['pemilik_toko', 'staf_toko'];
+// Menu Keuangan (neraca, jurnal): owner dan admin kantor
+const isKeuangan = () => ['owner', 'admin_kantor'].includes(peran());
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
 const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', staf_toko: 'Staf toko (laporan barang)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
@@ -222,6 +224,7 @@ const HALAMAN = [
   { id: 'pesanan', judul: 'Pesanan Pelanggan', ikon: '⧉', untuk: 'semua' },
   { id: 'stok', judul: 'Stok & Barang', ikon: '▦', untuk: 'semua' },
   { id: 'laporan', judul: 'Laporan', ikon: '⇩', untuk: 'semua' },
+  { id: 'keuangan', judul: 'Keuangan', ikon: '¤', untuk: 'keuangan' },
   { id: 'kiriman', judul: 'Surat Jalan & Retur', ikon: '⇄', untuk: 'kantor' },
   { id: 'pembelian', judul: 'Pembelian', ikon: '⊕', untuk: 'kantor' },
   { id: 'toko', judul: 'Toko', ikon: '⌂', untuk: 'kantor' },
@@ -229,7 +232,8 @@ const HALAMAN = [
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
 const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id)
-  : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner()));
+  : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
+  || (h.untuk === 'keuangan' && isKeuangan()));
 
 // ---------------------------------------------------------------- Tarik data terbaru dari toko
 // Homebase tidak bisa menghubungi PC toko langsung: tombol "Tarik data terbaru" membuat permintaan, Trizone (1.23.0)
@@ -2690,7 +2694,356 @@ async function hAsisten(el) {
 }
 
 // ================================================================ Kerangka aplikasi
-const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, laporan: hLaporan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
+// ---------------------------------------------------------------- Keuangan (Fase 1: uji coba Pamulang)
+// Neraca, Laba Rugi, Jurnal, Buku Besar, dan saldo awal. Jurnal penjualan & deposit pesanan dihitung otomatis dari data
+// Trizone; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, dan batal jurnal: owner.
+const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+
+function unduhXlsxAoa(nama, lembar) {
+  const wb = XLSX.utils.book_new();
+  for (const [judul, aoa, lebar] of lembar) {
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    if (lebar) ws['!cols'] = lebar.map((w) => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, ws, judul.slice(0, 31));
+  }
+  XLSX.writeFile(wb, nama);
+}
+
+async function hKeuangan(el) {
+  const daftar = await rpc('keuangan_toko_aktif');
+  if (!daftar.length) {
+    el.innerHTML = `${head('Keuangan')}<div class="card"><div class="kosong">Belum ada toko yang pembukuannya aktif.</div></div>`;
+    return;
+  }
+  const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '' });
+  if (!daftar.some((t) => t.kode_toko === f.toko)) f.toko = daftar[0].kode_toko;
+  const akunList = S.akunKeuangan || (S.akunKeuangan = await rpc('keuangan_daftar_akun'));
+  const info = () => daftar.find((t) => t.kode_toko === f.toko);
+  const labelToko = () => `${f.toko} ${info().nama}`;
+  const akunNama = (k) => { const a = akunList.find((x) => x.kode === k); return a ? a.nama : k; };
+  const TAB = [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['pengaturan', 'Saldo awal & pengaturan']];
+
+  el.innerHTML = `${head('Keuangan', 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone dijurnal otomatis; biaya dan transaksi lain dicatat lewat jurnal manual.',
+    `<select id="kuToko" aria-label="Toko">${daftar.map((t) => `<option value="${esc(t.kode_toko)}" ${t.kode_toko === f.toko ? 'selected' : ''}>${esc(t.kode_toko)} · ${esc(t.nama)}</option>`).join('')}</select>`)}
+    ${tabs('kuTab', TAB, f.tab)}
+    <div id="kuInfo"></div>
+    <div class="card"><div class="card-head"><div><h2 id="kuJudul"></h2><div class="muted small" id="kuSub"></div></div><div class="row" id="kuKontrol"></div></div>
+      <div id="kuIsi"><div class="kosong">Memuat…</div></div></div>`;
+  let urut = 0;
+  let unduh = null;
+
+  function tampilInfo() {
+    const t = info();
+    $('#kuInfo', el).innerHTML = t.saldo_awal_ada ? ''
+      : `<div class="alert warn" style="margin-bottom:14px">Saldo awal ${esc(t.nama)} per ${esc(fmtTgl(t.tanggal_mulai))} belum diisi. Neraca baru lengkap setelah saldo awal (kas, bank, persediaan, utang) diisi di tab <b>Saldo awal &amp; pengaturan</b>.</div>`;
+  }
+
+  function pilihTab(t) {
+    f.tab = t;
+    $$('#kuTab button', el).forEach((x) => { x.classList.toggle('aktif', x.dataset.t === t); x.setAttribute('aria-selected', x.dataset.t === t); });
+    tampil();
+  }
+  pasangTabs(el, 'kuTab', (t) => { f.tab = t; tampil(); });
+  $('#kuToko', el).addEventListener('change', (e) => { f.toko = e.target.value; tampilInfo(); tampil(); });
+
+  const cekNol = () => `<label class="row small muted" style="gap:6px"><input type="checkbox" id="kuNol" ${f.nol ? 'checked' : ''}> Tampilkan akun bersaldo 0</label>`;
+  const tombolUnduh = '<button class="btn sm" id="kuUnduh">Unduh Excel</button>';
+
+  // Kontrol di kepala kartu sesuai tab, lalu muat isinya
+  function tampil() {
+    const k = $('#kuKontrol', el);
+    unduh = null;
+    if (f.tab === 'neraca') {
+      k.innerHTML = `${cekNol()}<span class="muted small">Per</span><input type="date" id="kuPer" value="${esc(f.per)}" aria-label="Per tanggal">${tombolUnduh}`;
+      $('#kuPer', el).addEventListener('change', (e) => { f.per = e.target.value || hariIni(); muat(); });
+    } else if (f.tab === 'labarugi') {
+      k.innerHTML = `${cekNol()}${kontrolPeriode()}${tombolUnduh}`;
+      pasangPeriode(el, muat);
+    } else if (f.tab === 'jurnal') {
+      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit)</option>
+          <option value="manual">Manual &amp; saldo awal</option></select>${kontrolPeriode()}<button class="btn sm primary" id="kuBaru">Jurnal manual baru</button>${tombolUnduh}`;
+      $('#kuSumber', el).value = f.sumber;
+      $('#kuSumber', el).addEventListener('change', (e) => { f.sumber = e.target.value; muat(); });
+      $('#kuBaru', el).addEventListener('click', () => formJurnal());
+      pasangPeriode(el, muat);
+    } else if (f.tab === 'bukubesar') {
+      k.innerHTML = `<select id="kuAkun" aria-label="Akun">${akunList.map((a) => `<option value="${esc(a.kode)}" ${a.kode === f.akun ? 'selected' : ''}>${esc(a.kode)} · ${esc(a.nama)}</option>`).join('')}</select>
+        ${kontrolPeriode()}${tombolUnduh}`;
+      $('#kuAkun', el).addEventListener('change', (e) => { f.akun = e.target.value; muat(); });
+      pasangPeriode(el, muat);
+    } else {
+      k.innerHTML = '';
+    }
+    const n = $('#kuNol', el);
+    if (n) n.addEventListener('change', (e) => { f.nol = e.target.checked; muat(); });
+    const u = $('#kuUnduh', el);
+    if (u) u.addEventListener('click', () => (unduh ? unduh() : toast('Tunggu data selesai dimuat.')));
+    muat();
+  }
+
+  async function muat() {
+    const box = $('#kuIsi', el);
+    if (!box) return;
+    const n = ++urut;
+    const masih = () => n === urut && box.isConnected;
+    box.innerHTML = '<div class="kosong">Memuat…</div>';
+    $('#kuSub', el).textContent = '';
+    unduh = null;
+    try {
+      if (f.tab === 'neraca') await muatNeraca(box, masih);
+      else if (f.tab === 'labarugi') await muatLabaRugi(box, masih);
+      else if (f.tab === 'jurnal') await muatJurnal(box, masih);
+      else if (f.tab === 'bukubesar') await muatBukuBesar(box, masih);
+      else await muatPengaturan(box, masih);
+    } catch (e) { if (masih()) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
+  }
+
+  // Satu sisi laporan bertingkat: kelompok → akun → jumlah
+  const barisAkun = (a) => `<tr class="${a.kode ? 'klik' : ''}" ${a.kode ? `data-akun="${esc(a.kode)}" tabindex="0" title="Buka buku besar"` : ''}>
+      <td style="padding-left:22px">${a.kode ? `<span class="mono muted">${esc(a.kode)}</span> ` : ''}${esc(a.nama)}</td><td class="num">${rp(a.nilai)}</td></tr>`;
+  const kelompokHtml = (grup) => grup.map((g) => `<tr><td colspan="2"><b>${esc(g.kelompok)}</b></td></tr>${g.akun.map(barisAkun).join('')}
+      <tr><td class="muted">Jumlah ${esc(g.kelompok)}</td><td class="num"><b>${rp(g.total)}</b></td></tr>`).join('');
+  const total = (judul, v) => `<tr style="background:var(--panel-2)"><td><b>${esc(judul)}</b></td><td class="num"><b>${rp(v)}</b></td></tr>`;
+
+  // Klik akun di laporan → Buku Besar akun itu
+  function pasangKlikAkun(box, dari, sampai) {
+    box._akunPeriode = { dari, sampai };
+    if (box._akunPasang) return;
+    box._akunPasang = true;
+    const buka = (tr) => {
+      if (!box._akunPeriode || !['neraca', 'labarugi'].includes(f.tab)) return;
+      f.akun = tr.dataset.akun;
+      Object.assign(periode(), { ...box._akunPeriode, pilihan: 'atur' });
+      pilihTab('bukubesar');
+    };
+    box.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-akun]'); if (tr) buka(tr); });
+    box.addEventListener('keydown', (e) => { const tr = e.target.closest('tr[data-akun]'); if (tr && e.key === 'Enter') buka(tr); });
+  }
+
+  async function muatNeraca(box, masih) {
+    const per = f.per;
+    const data = await rpc('keuangan_neraca', { p_kode_toko: f.toko, p_per: per });
+    if (!masih()) return;
+    const ner = MbKeuangan.susunNeraca(data, { tampilNol: f.nol });
+    $('#kuJudul', el).textContent = `Neraca ${labelToko()}`;
+    $('#kuSub', el).textContent = `Per ${fmtTgl(per)} · pembukuan mulai ${fmtTgl(data.tanggal_mulai)}`;
+    box.innerHTML = `${ner.selisih ? `<div class="alert bad" style="margin-bottom:12px">Neraca belum seimbang: selisih ${rp(ner.selisih)}. Periksa saldo awal dan jurnal manual.</div>`
+      : '<div class="alert ok" style="margin-bottom:12px">Neraca seimbang: jumlah aset sama dengan jumlah liabilitas dan ekuitas.</div>'}
+      ${per < data.tanggal_mulai ? '<div class="alert warn" style="margin-bottom:12px">Tanggal ini sebelum pembukuan dimulai.</div>' : ''}
+      <div class="grid g2">
+        <div class="tbl-wrap"><table class="tbl"><tbody><tr><td colspan="2"><b>ASET</b></td></tr>${kelompokHtml(ner.aset)}${total('JUMLAH ASET', ner.totalAset)}</tbody></table></div>
+        <div class="tbl-wrap"><table class="tbl"><tbody><tr><td colspan="2"><b>LIABILITAS</b></td></tr>${kelompokHtml(ner.liabilitas)}${total('JUMLAH LIABILITAS', ner.totalLiabilitas)}
+          <tr><td colspan="2"><b>EKUITAS</b></td></tr>${kelompokHtml(ner.ekuitas)}${total('JUMLAH EKUITAS', ner.totalEkuitas)}
+          ${total('JUMLAH LIABILITAS DAN EKUITAS', ner.totalKanan)}</tbody></table></div>
+      </div>
+      <p class="muted small" style="margin-bottom:0">Klik akun untuk melihat buku besarnya. Persediaan, HPP, faktur pembelian, dan mutasi bank menyusul di fase berikutnya; sampai saat itu dicatat lewat jurnal manual.</p>`;
+    pasangKlikAkun(box, data.tanggal_mulai, per);
+    unduh = () => unduhXlsxAoa(`Neraca_${f.toko}_${per}.xlsx`, [['Neraca', MbKeuangan.aoaNeraca(ner, { toko: labelToko(), per: fmtTgl(per) }), [8, 48, 18]]]);
+  }
+
+  async function muatLabaRugi(box, masih) {
+    const p = periode();
+    const data = await rpc('keuangan_laba_rugi', { p_kode_toko: f.toko, p_dari: p.dari, p_sampai: p.sampai });
+    if (!masih()) return;
+    const lr = MbKeuangan.susunLabaRugi(data, { tampilNol: f.nol });
+    $('#kuJudul', el).textContent = `Laba Rugi ${labelToko()}`;
+    $('#kuSub', el).textContent = `${fmtTgl(p.dari)} – ${fmtTgl(p.sampai)}${p.dari < data.tanggal_mulai ? ` · pembukuan mulai ${fmtTgl(data.tanggal_mulai)}` : ''}`;
+    const bag = (judul, b) => `<tr><td colspan="2"><b>${esc(judul)}</b></td></tr>${b.akun.map(barisAkun).join('')}
+      <tr><td class="muted">Jumlah ${esc(judul)}</td><td class="num"><b>${rp(b.total)}</b></td></tr>`;
+    box.innerHTML = `<div class="alert ${lr.cocok ? 'ok' : 'warn'}" style="margin-bottom:12px">Penjualan Toko di jurnal ${rp(lr.penjualanJurnal)} · omzet di menu Penjualan ${rp(lr.omzetPenjualan)}
+        ${lr.cocok ? '(sama)' : '(berbeda, coba muat ulang)'}</div>
+      <div class="tbl-wrap" style="max-width:720px"><table class="tbl"><tbody>
+        ${bag('Pendapatan', lr.pendapatan)}${bag('Harga Pokok Penjualan', lr.hpp)}${total('LABA KOTOR', lr.labaKotor)}
+        ${bag('Biaya Operasional', lr.biaya)}${total('LABA USAHA', lr.labaUsaha)}
+        ${bag('Pendapatan Lain', lr.lain)}${total('LABA SEBELUM PAJAK', lr.labaSebelumPajak)}
+        ${bag('Pajak Penghasilan', lr.pajak)}${total('LABA BERSIH', lr.labaBersih)}
+      </tbody></table></div>
+      <p class="muted small" style="margin-bottom:0">HPP belum dihitung otomatis (menunggu nilai persediaan di fase berikutnya), jadi laba di sini masih sementara.</p>`;
+    pasangKlikAkun(box, p.dari, p.sampai);
+    unduh = () => unduhXlsxAoa(`LabaRugi_${f.toko}_${p.dari}_${p.sampai}.xlsx`,
+      [['Laba Rugi', MbKeuangan.aoaLabaRugi(lr, { toko: labelToko(), dari: fmtTgl(p.dari), sampai: fmtTgl(p.sampai) }), [8, 48, 18]]]);
+  }
+
+  async function muatJurnal(box, masih) {
+    const p = periode();
+    const semua = await rpc('keuangan_jurnal', { p_kode_toko: f.toko, p_dari: p.dari, p_sampai: p.sampai });
+    if (!masih()) return;
+    const rows = semua.filter((j) => !f.sumber || (f.sumber === 'otomatis' ? !j.jurnal_id : !!j.jurnal_id));
+    const aktif = rows.filter((j) => !j.batal);
+    const td = aktif.reduce((s, j) => s + j.baris.reduce((a, b) => a + Number(b.debit), 0), 0);
+    const tk = aktif.reduce((s, j) => s + j.baris.reduce((a, b) => a + Number(b.kredit), 0), 0);
+    $('#kuJudul', el).textContent = `Jurnal ${labelToko()}`;
+    $('#kuSub', el).textContent = `${fmtTgl(p.dari)} – ${fmtTgl(p.sampai)} · ${num(aktif.length)} jurnal · debit ${rp(td)} · kredit ${rp(tk)}`;
+    if (!rows.length) { box.innerHTML = '<div class="kosong">Tidak ada jurnal di periode ini.</div>'; return; }
+    box.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tanggal</th><th>No.</th><th>Akun / keterangan</th><th class="num">Debit</th><th class="num">Kredit</th><th></th></tr></thead><tbody>
+      ${rows.map((j, i) => {
+        const gaya = j.batal ? ' style="opacity:.55;text-decoration:line-through"' : '';
+        const kepala = `<tr style="background:var(--panel-2)"><td>${esc(fmtTgl(j.tanggal))}</td><td><span class="mono">${esc(j.rujukan)}</span></td>
+          <td>${pill(SUMBER_JURNAL, j.sumber)} ${esc(j.keterangan || j.baris[0].keterangan)}${j.dibuat_oleh ? ` <span class="muted small">oleh ${esc(j.dibuat_oleh)}</span>` : ''}
+            ${j.batal ? `<div><span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(fmtWaktu(j.dibatalkan_at))} · ${esc(j.alasan_batal || '')}</span></div>` : ''}</td>
+          <td></td><td></td><td>${j.sumber === 'memorial' && !j.batal && isOwner() ? `<button class="btn sm danger" data-batal="${i}">Batalkan</button>` : ''}</td></tr>`;
+        return kepala + j.baris.map((b) => `<tr${gaya}><td></td><td></td><td style="padding-left:${Number(b.kredit) > 0 ? 34 : 18}px"><span class="mono muted">${esc(b.akun)}</span> ${esc(b.nama)}
+            ${b.keterangan && b.keterangan !== (j.keterangan || '') && j.sumber !== 'pesanan' ? `<span class="muted small"> · ${esc(b.keterangan)}</span>` : ''}</td>
+          <td class="num">${Number(b.debit) ? rp(b.debit) : ''}</td><td class="num">${Number(b.kredit) ? rp(b.kredit) : ''}</td><td></td></tr>`).join('');
+      }).join('')}</tbody></table></div>`;
+    box.querySelectorAll('[data-batal]').forEach((b) => b.addEventListener('click', () => batalJurnal(rows[Number(b.dataset.batal)])));
+    unduh = () => unduhXlsxAoa(`Jurnal_${f.toko}_${p.dari}_${p.sampai}.xlsx`, [['Jurnal', [
+      ['Tanggal', 'No.', 'Jenis', 'Keterangan', 'Kode akun', 'Nama akun', 'Debit', 'Kredit', 'Status'],
+      ...rows.flatMap((j) => j.baris.map((b) => [j.tanggal, j.rujukan, (SUMBER_JURNAL[j.sumber] || [])[1] || j.sumber, b.keterangan || j.keterangan,
+        b.akun, b.nama, Number(b.debit), Number(b.kredit), j.batal ? `Dibatalkan: ${j.alasan_batal || ''}` : ''])),
+    ], [11, 14, 14, 40, 9, 32, 15, 15, 24]]]);
+  }
+
+  function batalJurnal(j) {
+    modal({
+      judul: `Batalkan jurnal ${j.rujukan}`,
+      isi: `<p style="margin-top:0">${esc(j.keterangan || '')} · ${rp(j.total)}. Jurnal tidak dihapus: tetap tampil dengan tanda dibatalkan.</p>
+        <label class="f">Alasan<input id="kuAlasan" placeholder="mis. salah akun, diganti jurnal baru"></label>`,
+      aksi: [{ label: 'Tutup' }, { label: 'Batalkan jurnal', kelas: 'danger', onClick: async ({ tutup, el: m }) => {
+        const alasan = $('#kuAlasan', m).value.trim();
+        if (!alasan) { toast('Isi alasannya dulu.', 'bad'); return; }
+        await rpc('keuangan_batal_jurnal', { p_jurnal_id: j.jurnal_id, p_alasan: alasan });
+        tutup(); toast('Jurnal dibatalkan.'); muat();
+      } }],
+    });
+  }
+
+  function formJurnal() {
+    const t = info();
+    const opsi = akunList.filter((a) => a.aktif).map((a) => `<option value="${esc(a.kode)}">${esc(a.kode)} · ${esc(a.nama)}</option>`).join('');
+    const baris = () => `<tr><td><select class="jAkun" aria-label="Akun"><option value="">Pilih akun…</option>${opsi}</select></td>
+      <td><input class="jCat" placeholder="Catatan (boleh kosong)" aria-label="Catatan"></td>
+      <td><input class="jD" inputmode="decimal" style="width:130px;text-align:right" aria-label="Debit"></td>
+      <td><input class="jK" inputmode="decimal" style="width:130px;text-align:right" aria-label="Kredit"></td>
+      <td><button class="btn ghost sm jHapus" aria-label="Hapus baris">✕</button></td></tr>`;
+    const ambil = (m) => $$('#jBaris tr', m).map((tr) => ({ akun: $('.jAkun', tr).value, catatan: $('.jCat', tr).value, debit: $('.jD', tr).value, kredit: $('.jK', tr).value }));
+    const hitung = (m) => {
+      const c = MbKeuangan.cekJurnal(ambil(m));
+      $('#jTotal', m).innerHTML = `Debit <b>${rp(c.debit)}</b> · Kredit <b>${rp(c.kredit)}</b> ${c.selisih ? `<span class="pill warn">selisih ${rp(Math.abs(c.selisih))}</span>` : (c.debit ? '<span class="pill ok">seimbang</span>' : '')}`;
+      return c;
+    };
+    modal({
+      judul: `Jurnal manual · ${labelToko()}`, lebar: true,
+      isi: `<div class="form"><div class="grid g2">
+          <label class="f">Tanggal<input type="date" id="jTgl" value="${esc(hariIni() < t.tanggal_mulai ? t.tanggal_mulai : hariIni())}" min="${esc(t.tanggal_mulai)}"></label>
+          <label class="f">Keterangan<input id="jKet" placeholder="mis. Bayar sewa Desember"></label></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Akun</th><th>Catatan</th><th class="num">Debit</th><th class="num">Kredit</th><th></th></tr></thead>
+          <tbody id="jBaris">${baris()}${baris()}</tbody></table></div>
+        <div class="row"><button class="btn sm" id="jTambah">+ Baris</button><span class="small" id="jTotal"></span></div>
+        <p class="muted small" style="margin:0">Contoh: bayar listrik tunai → debit 6103 Listrik dan Air, kredit 1101 Kas Besar. Angka boleh ditulis 1.500.000.</p></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan jurnal', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        const c = hitung(m);
+        const ket = $('#jKet', m).value.trim();
+        if (!ket) { toast('Isi keterangan jurnal.', 'bad'); return; }
+        if (c.error) { toast(c.error, 'bad'); return; }
+        const id = await rpc('keuangan_buat_jurnal', { p_kode_toko: f.toko, p_tanggal: $('#jTgl', m).value, p_keterangan: ket, p_baris: c.baris });
+        tutup(); toast(`Jurnal JM-${String(id).padStart(5, '0')} disimpan.`); muat();
+      } }],
+      onBuka: (m) => {
+        $('#jTambah', m).addEventListener('click', () => { $('#jBaris', m).insertAdjacentHTML('beforeend', baris()); hitung(m); });
+        $('#jBaris', m).addEventListener('click', (e) => { const b = e.target.closest('.jHapus'); if (b && $$('#jBaris tr', m).length > 2) { b.closest('tr').remove(); hitung(m); } });
+        $('#jBaris', m).addEventListener('input', () => hitung(m));
+        $('#jBaris', m).addEventListener('change', () => hitung(m));
+        $('#jKet', m).focus();
+      },
+    });
+  }
+
+  async function muatBukuBesar(box, masih) {
+    const p = periode();
+    const data = await rpc('keuangan_buku_besar', { p_kode_toko: f.toko, p_akun: f.akun, p_dari: p.dari, p_sampai: p.sampai });
+    if (!masih()) return;
+    const rows = MbKeuangan.saldoBerjalan(data);
+    const labaRugi = ['pendapatan', 'hpp', 'biaya'].includes(data.akun.jenis);
+    $('#kuJudul', el).textContent = `Buku Besar ${data.akun.kode} ${data.akun.nama}`;
+    $('#kuSub', el).textContent = `${labelToko()} · ${fmtTgl(p.dari)} – ${fmtTgl(p.sampai)} · saldo normal ${data.akun.saldo_normal === 'D' ? 'debit' : 'kredit'}${labaRugi ? ' · saldo dihitung sejak awal tahun' : ''}`;
+    const akhir = rows.length ? rows[rows.length - 1].saldo : Number(data.saldo_awal);
+    box.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tanggal</th><th>No.</th><th>Keterangan</th><th class="num">Debit</th><th class="num">Kredit</th><th class="num">Saldo</th></tr></thead><tbody>
+      <tr style="background:var(--panel-2)"><td colspan="5" class="muted">Saldo sebelum ${esc(fmtTgl(p.dari))}</td><td class="num">${rp(data.saldo_awal)}</td></tr>
+      ${rows.map((b) => `<tr><td>${esc(fmtTgl(b.tanggal))}</td><td><span class="mono">${esc(b.rujukan)}</span></td><td>${pill(SUMBER_JURNAL, b.sumber)} ${esc(b.keterangan)}</td>
+        <td class="num">${Number(b.debit) ? rp(b.debit) : ''}</td><td class="num">${Number(b.kredit) ? rp(b.kredit) : ''}</td><td class="num">${rp(b.saldo)}</td></tr>`).join('')}
+      <tr style="background:var(--panel-2)"><td colspan="5"><b>Saldo akhir</b></td><td class="num"><b>${rp(akhir)}</b></td></tr></tbody></table></div>
+      ${rows.length ? '' : '<div class="kosong">Tidak ada transaksi di periode ini.</div>'}`;
+    unduh = () => unduhXlsxAoa(`BukuBesar_${f.toko}_${data.akun.kode}_${p.dari}_${p.sampai}.xlsx`, [[data.akun.kode, [
+      [`Buku Besar ${data.akun.kode} ${data.akun.nama} · ${labelToko()}`], [`${fmtTgl(p.dari)} s/d ${fmtTgl(p.sampai)}`], [],
+      ['Tanggal', 'No.', 'Keterangan', 'Debit', 'Kredit', 'Saldo'], ['', '', 'Saldo sebelum periode', '', '', Number(data.saldo_awal)],
+      ...rows.map((b) => [b.tanggal, b.rujukan, b.keterangan, Number(b.debit), Number(b.kredit), b.saldo]),
+    ], [11, 14, 44, 15, 15, 16]]]);
+  }
+
+  async function muatPengaturan(box, masih) {
+    const sa = await rpc('keuangan_saldo_awal', { p_kode_toko: f.toko });
+    if (!masih()) return;
+    const t = info();
+    const bolehUbah = isOwner();
+    const dis = bolehUbah ? '' : 'disabled';
+    const isian = Object.fromEntries(sa.baris.filter((b) => b.akun !== '3102').map((b) => [b.akun, b]));
+    const akunNeraca = akunList.filter((a) => ['aset', 'liabilitas', 'ekuitas'].includes(a.jenis) && a.kode !== '3102' && (a.aktif || isian[a.kode]));
+    const angka = (v) => (Number(v) ? new Intl.NumberFormat('id-ID').format(Number(v)) : '');
+    $('#kuJudul', el).textContent = `Saldo awal & pengaturan ${labelToko()}`;
+    $('#kuSub', el).textContent = sa.jurnal_id ? `Saldo awal terakhir disimpan ${fmtWaktu(sa.dibuat_at)}${sa.dibuat_oleh ? ` oleh ${sa.dibuat_oleh}` : ''}` : 'Saldo awal belum diisi';
+    box.innerHTML = `${bolehUbah ? '' : '<div class="alert" style="margin-bottom:12px">Hanya owner yang bisa mengubah saldo awal dan pengaturan.</div>'}
+      <div class="grid g3" style="margin-bottom:14px">
+        <label class="f">Mulai pembukuan<input type="date" id="kuMulai" value="${esc(t.tanggal_mulai)}" ${dis}></label>
+        <label class="f">Penjualan Transfer masuk ke<select id="kuTransfer" ${dis}>${['1103', '1104'].map((k) => `<option value="${k}" ${t.akun_transfer === k ? 'selected' : ''}>${k} · ${esc(akunNama(k))}</option>`).join('')}</select></label>
+        <div class="f" style="display:grid;align-content:end">${bolehUbah ? '<button class="btn" id="kuSimpanAtur">Simpan pengaturan</button>' : ''}</div>
+      </div>
+      <p class="muted small">Riwayat stok toko ini disimpan permanen${t.riwayat_stok_sejak ? ` (tersedia sejak ${esc(fmtWaktu(t.riwayat_stok_sejak))})` : ''}, untuk nilai persediaan per tanggal di fase berikutnya.</p>
+      <h3 style="margin:16px 0 4px">Saldo awal per ${esc(fmtTgl(t.tanggal_mulai))}</h3>
+      <p class="muted small" style="margin-top:0">Isi saldo tiap akun pada hari pembukuan dimulai: kas di laci, saldo bank, nilai persediaan saat buka, inventaris, utang ke pemasok,
+        dan <b>Uang Muka Pelanggan</b> = deposit pesanan yang belum diambil. Selisih debit dan kredit otomatis masuk <b>3102 Ekuitas Saldo Awal</b>.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Akun</th><th class="num">Debit</th><th class="num">Kredit</th></tr></thead><tbody id="kuSa">
+        ${akunNeraca.map((a) => `<tr data-akun="${esc(a.kode)}"><td><span class="mono muted">${esc(a.kode)}</span> ${esc(a.nama)} <span class="muted small">· ${esc(a.kelompok)}</span></td>
+          <td class="num"><input class="saD" inputmode="decimal" style="width:150px;text-align:right" value="${esc(angka(isian[a.kode] && isian[a.kode].debit))}" ${dis} aria-label="Debit ${esc(a.nama)}"></td>
+          <td class="num"><input class="saK" inputmode="decimal" style="width:150px;text-align:right" value="${esc(angka(isian[a.kode] && isian[a.kode].kredit))}" ${dis} aria-label="Kredit ${esc(a.nama)}"></td></tr>`).join('')}
+        <tr style="background:var(--panel-2)"><td><span class="mono muted">3102</span> Ekuitas Saldo Awal <span class="muted small">(otomatis)</span></td><td class="num" id="kuSaEqD"></td><td class="num" id="kuSaEqK"></td></tr>
+        <tr style="background:var(--panel-2)"><td><b>Jumlah</b></td><td class="num"><b id="kuSaTD"></b></td><td class="num"><b id="kuSaTK"></b></td></tr>
+      </tbody></table></div>
+      <div class="row end" style="margin-top:12px"><span class="small" id="kuSaErr"></span>${bolehUbah ? '<button class="btn primary" id="kuSimpanSa">Simpan saldo awal</button>' : ''}</div>`;
+    const ambil = () => $$('#kuSa tr[data-akun]', box).map((tr) => ({ akun: tr.dataset.akun, label: `Akun ${tr.dataset.akun} ${akunNama(tr.dataset.akun)}`, debit: $('.saD', tr).value, kredit: $('.saK', tr).value }));
+    const hitung = () => {
+      // Akun yang dibiarkan kosong tidak ikut saldo awal
+      const c = MbKeuangan.cekJurnal(ambil(), { harusSeimbang: false, lewatiKosong: true });
+      const eqD = c.selisih < 0 ? -c.selisih : 0;
+      const eqK = c.selisih > 0 ? c.selisih : 0;
+      $('#kuSaEqD', box).textContent = eqD ? rp(eqD) : '';
+      $('#kuSaEqK', box).textContent = eqK ? rp(eqK) : '';
+      $('#kuSaTD', box).textContent = rp(c.debit + eqD);
+      $('#kuSaTK', box).textContent = rp(c.kredit + eqK);
+      $('#kuSaErr', box).innerHTML = c.error ? `<span class="pill bad">${esc(c.error)}</span>` : '';
+      return c;
+    };
+    hitung();
+    $('#kuSa', box).addEventListener('input', hitung);
+    if (!bolehUbah) return;
+    $('#kuSimpanAtur', box).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+      const mulai = $('#kuMulai', box).value;
+      if (mulai !== t.tanggal_mulai && !(await konfirmasi('Ubah tanggal mulai?', `Pembukuan ${esc(t.nama)} akan dihitung mulai ${esc(fmtTgl(mulai))}. Saldo awal ikut pindah ke tanggal itu.`, 'Ubah'))) return;
+      await rpc('keuangan_atur_toko', { p_kode_toko: f.toko, p_tanggal_mulai: mulai, p_akun_transfer: $('#kuTransfer', box).value });
+      Object.assign(t, { tanggal_mulai: mulai, akun_transfer: $('#kuTransfer', box).value });
+      toast('Pengaturan disimpan.');
+      muat();
+    }));
+    $('#kuSimpanSa', box).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+      const c = hitung();
+      if (c.error) { toast(c.error, 'bad'); return; }
+      const ok = await konfirmasi('Simpan saldo awal?', c.selisih
+        ? `Selisih ${esc(rp(Math.abs(c.selisih)))} akan dicatat di Ekuitas Saldo Awal. Saldo awal sebelumnya tetap tercatat sebagai dibatalkan.`
+        : 'Saldo awal sebelumnya tetap tercatat sebagai dibatalkan.', 'Simpan');
+      if (!ok) return;
+      await rpc('keuangan_simpan_saldo_awal', { p_kode_toko: f.toko, p_baris: c.baris });
+      t.saldo_awal_ada = c.baris.length > 0;
+      tampilInfo();
+      toast('Saldo awal disimpan.');
+      muat();
+    }));
+  }
+
+  tampilInfo();
+  tampil();
+}
+
+const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, laporan: hLaporan, keuangan: hKeuangan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
 
 function tampilLogin(pesan = '') {
   $('#root').innerHTML = `<div class="login"><div class="card"><div class="brand" style="padding:0"><div class="brand-mark">MB</div><div><div class="brand-name">Mother Base</div><div class="brand-sub">Pusat data kantor</div></div></div>
