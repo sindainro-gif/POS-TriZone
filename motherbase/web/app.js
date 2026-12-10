@@ -1,5 +1,5 @@
 'use strict';
-/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor, MbKeuangan */
+/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor, MbKeuangan, MbBank */
 // Mother Base — aplikasi web kantor. Tanpa proses build: satu file, supabase-js & SheetJS dari CDN.
 // Semua data dibaca dengan login pengguna; Row Level Security di database yang membatasi akses.
 
@@ -1184,6 +1184,54 @@ function muatXlsxGaya() {
     }).catch((e) => { janjiXlsxGaya = null; throw e; });
   }
   return janjiXlsxGaya;
+}
+
+// Pembaca PDF (pdf.js) untuk e-statement BTN, dimuat sekali saat file PDF dipilih
+let janjiPdf = null;
+function muatPdfJs() {
+  if (!janjiPdf) {
+    janjiPdf = new Promise((ok, gagal) => {
+      const s = document.createElement('script');
+      s.src = $('meta[name="mb-pdfjs"]').content;
+      s.onload = () => {
+        const lib = window.pdfjsLib || window['pdfjs-dist/build/pdf'];
+        if (!lib) { gagal(new Error('Pembaca PDF tidak terbaca.')); return; }
+        lib.GlobalWorkerOptions.workerSrc = $('meta[name="mb-pdfjs-worker"]').content;
+        ok(lib);
+      };
+      s.onerror = () => gagal(new Error('Pembaca PDF gagal dimuat. Periksa koneksi internet lalu coba lagi.'));
+      document.head.appendChild(s);
+    }).catch((e) => { janjiPdf = null; throw e; });
+  }
+  return janjiPdf;
+}
+
+// File mutasi bank → hasil MbBank (BCA: Excel; BTN: e-statement PDF). Error bila file tidak dikenal / saldonya tidak cocok.
+async function bacaFileBank(file) {
+  const buf = await file.arrayBuffer();
+  const awal = new Uint8Array(buf.slice(0, 5));
+  if (String.fromCharCode(...awal) === '%PDF-') {
+    const lib = await muatPdfJs();
+    const doc = await lib.getDocument({ data: new Uint8Array(buf), disableFontFace: true, isEvalSupported: false }).promise;
+    try {
+      const halaman = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        const tc = await (await doc.getPage(p)).getTextContent();
+        halaman.push(tc.items.filter((it) => it.str !== undefined).map((it) => ({ str: it.str, x: +it.transform[4].toFixed(2), y: +it.transform[5].toFixed(2) })));
+      }
+      const h = MbBank.bacaBTN(halaman);
+      if (h) return h;
+    } finally { doc.destroy(); }
+    throw new Error('PDF ini bukan e-statement BTN (kolom "Debit (IDR)" tidak ditemukan).');
+  }
+  const wb = XLSX.read(buf, { type: 'array' });
+  for (const nama of wb.SheetNames) {
+    const ws = wb.Sheets[nama];
+    if (!ws || !ws['!ref']) continue;
+    const h = MbBank.bacaBCA(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }), nama);
+    if (h) return h;
+  }
+  throw new Error('File ini bukan mutasi rekening BCA (kolom Tanggal, Keterangan, Mutasi, Saldo tidak ditemukan). BTN: pakai e-statement PDF.');
 }
 
 // Penjualan (omzet) per toko: Houseware, Special, Total, % dari total semua toko; hari / periode bisa dipilih
@@ -2694,10 +2742,13 @@ async function hAsisten(el) {
 }
 
 // ================================================================ Kerangka aplikasi
-// ---------------------------------------------------------------- Keuangan (Fase 1: uji coba Pamulang)
-// Neraca, Laba Rugi, Jurnal, Buku Besar, dan saldo awal. Jurnal penjualan & deposit pesanan dihitung otomatis dari data
-// Trizone; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, dan batal jurnal: owner.
-const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+// ---------------------------------------------------------------- Keuangan (uji coba Pamulang)
+// Neraca, Laba Rugi, Jurnal, Buku Besar, Bank, dan saldo awal. Jurnal penjualan, deposit pesanan, dan mutasi bank dihitung
+// otomatis; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, batal jurnal / upload: owner.
+const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+// Rekening bank toko (akun) dan rupiah dengan sen untuk mutasi bank
+const REK_BANK = [['1103', 'BCA'], ['1104', 'BTN']];
+const rpSen = (v) => (v === null || v === undefined || v === '' ? '-' : `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(v))}`);
 
 function unduhXlsxAoa(nama, lembar) {
   const wb = XLSX.utils.book_new();
@@ -2715,15 +2766,15 @@ async function hKeuangan(el) {
     el.innerHTML = `${head('Keuangan')}<div class="card"><div class="kosong">Belum ada toko yang pembukuannya aktif.</div></div>`;
     return;
   }
-  const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '' });
+  const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '', rek: '', status: 'belum' });
   if (!daftar.some((t) => t.kode_toko === f.toko)) f.toko = daftar[0].kode_toko;
   const akunList = S.akunKeuangan || (S.akunKeuangan = await rpc('keuangan_daftar_akun'));
   const info = () => daftar.find((t) => t.kode_toko === f.toko);
   const labelToko = () => `${f.toko} ${info().nama}`;
   const akunNama = (k) => { const a = akunList.find((x) => x.kode === k); return a ? a.nama : k; };
-  const TAB = [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['pengaturan', 'Saldo awal & pengaturan']];
+  const TAB = [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['pengaturan', 'Saldo awal & pengaturan']];
 
-  el.innerHTML = `${head('Keuangan', 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone dijurnal otomatis; biaya dan transaksi lain dicatat lewat jurnal manual.',
+  el.innerHTML = `${head('Keuangan', 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone serta mutasi bank yang diupload dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
     `<select id="kuToko" aria-label="Toko">${daftar.map((t) => `<option value="${esc(t.kode_toko)}" ${t.kode_toko === f.toko ? 'selected' : ''}>${esc(t.kode_toko)} · ${esc(t.nama)}</option>`).join('')}</select>`)}
     ${tabs('kuTab', TAB, f.tab)}
     <div id="kuInfo"></div>
@@ -2760,7 +2811,7 @@ async function hKeuangan(el) {
       k.innerHTML = `${cekNol()}${kontrolPeriode()}${tombolUnduh}`;
       pasangPeriode(el, muat);
     } else if (f.tab === 'jurnal') {
-      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit)</option>
+      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank)</option>
           <option value="manual">Manual &amp; saldo awal</option></select>${kontrolPeriode()}<button class="btn sm primary" id="kuBaru">Jurnal manual baru</button>${tombolUnduh}`;
       $('#kuSumber', el).value = f.sumber;
       $('#kuSumber', el).addEventListener('change', (e) => { f.sumber = e.target.value; muat(); });
@@ -2770,6 +2821,19 @@ async function hKeuangan(el) {
       k.innerHTML = `<select id="kuAkun" aria-label="Akun">${akunList.map((a) => `<option value="${esc(a.kode)}" ${a.kode === f.akun ? 'selected' : ''}>${esc(a.kode)} · ${esc(a.nama)}</option>`).join('')}</select>
         ${kontrolPeriode()}${tombolUnduh}`;
       $('#kuAkun', el).addEventListener('change', (e) => { f.akun = e.target.value; muat(); });
+      pasangPeriode(el, muat);
+    } else if (f.tab === 'bank') {
+      if (!REK_BANK.some(([a]) => a === f.rek)) f.rek = info().akun_transfer || '1103';
+      k.innerHTML = `<select id="kuRek" aria-label="Rekening">${REK_BANK.map(([a, b]) => `<option value="${a}" ${a === f.rek ? 'selected' : ''}>${a} · Bank ${b}</option>`).join('')}</select>
+        <select id="kuStatus" aria-label="Tampilkan"><option value="belum">Belum diberi akun</option><option value="semua">Semua mutasi</option><option value="kasir">Transfer pembeli (dari kasir)</option></select>
+        <span id="kuPeriodeBank" class="row" style="gap:6px">${kontrolPeriode()}</span>
+        <button class="btn sm" id="kuAturan">Aturan akun</button><button class="btn sm primary" id="kuUpload">Upload mutasi</button>${tombolUnduh}`;
+      $('#kuStatus', el).value = f.status;
+      $('#kuPeriodeBank', el).hidden = f.status === 'belum';
+      $('#kuRek', el).addEventListener('change', (e) => { f.rek = e.target.value; muat(); });
+      $('#kuStatus', el).addEventListener('change', (e) => { f.status = e.target.value; $('#kuPeriodeBank', el).hidden = f.status === 'belum'; muat(); });
+      $('#kuAturan', el).addEventListener('click', () => daftarAturan());
+      $('#kuUpload', el).addEventListener('click', () => formUpload());
       pasangPeriode(el, muat);
     } else {
       k.innerHTML = '';
@@ -2794,6 +2858,7 @@ async function hKeuangan(el) {
       else if (f.tab === 'labarugi') await muatLabaRugi(box, masih);
       else if (f.tab === 'jurnal') await muatJurnal(box, masih);
       else if (f.tab === 'bukubesar') await muatBukuBesar(box, masih);
+      else if (f.tab === 'bank') await muatBank(box, masih);
       else await muatPengaturan(box, masih);
     } catch (e) { if (masih()) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
@@ -2836,7 +2901,7 @@ async function hKeuangan(el) {
           <tr><td colspan="2"><b>EKUITAS</b></td></tr>${kelompokHtml(ner.ekuitas)}${total('JUMLAH EKUITAS', ner.totalEkuitas)}
           ${total('JUMLAH LIABILITAS DAN EKUITAS', ner.totalKanan)}</tbody></table></div>
       </div>
-      <p class="muted small" style="margin-bottom:0">Klik akun untuk melihat buku besarnya. Persediaan, HPP, faktur pembelian, dan mutasi bank menyusul di fase berikutnya; sampai saat itu dicatat lewat jurnal manual.</p>`;
+      <p class="muted small" style="margin-bottom:0">Klik akun untuk melihat buku besarnya. Bank BCA dan BTN mengikuti mutasi yang diupload di tab Bank. Persediaan, HPP, dan faktur pembelian menyusul di fase berikutnya; sampai saat itu dicatat lewat jurnal manual.</p>`;
     pasangKlikAkun(box, data.tanggal_mulai, per);
     unduh = () => unduhXlsxAoa(`Neraca_${f.toko}_${per}.xlsx`, [['Neraca', MbKeuangan.aoaNeraca(ner, { toko: labelToko(), per: fmtTgl(per) }), [8, 48, 18]]]);
   }
@@ -3037,6 +3102,328 @@ async function hKeuangan(el) {
       toast('Saldo awal disimpan.');
       muat();
     }));
+  }
+
+  // ------------------------------------------------ Tab Bank: rekonsiliasi, mutasi & akun lawan, upload, aturan akun
+  const namaRek = (a) => `Bank ${(REK_BANK.find(([k]) => k === a) || [a, a])[1]}`;
+  // Pilihan akun lawan mutasi: akun aktif selain 1199 dan rekening itu sendiri
+  const opsiLawan = (rek, { kasir = true, otomatis = false, kosong = 'Pilih akun…' } = {}) => `<option value="">${esc(kosong)}</option>
+    ${kasir ? '<option value="KASIR">Sudah dicatat dari kasir (transfer pembeli)</option>' : ''}
+    ${otomatis ? '<option value="AUTO">Kembalikan ke otomatis (aturan)</option>' : ''}
+    ${akunList.filter((a) => a.aktif && a.kode !== '1199' && a.kode !== rek).map((a) => `<option value="${esc(a.kode)}">${esc(a.kode)} · ${esc(a.nama)}</option>`).join('')}`;
+  const asalLawan = (m) => (m.manual ? ' <span class="muted small">· dipilih</span>'
+    : m.aturan ? ` <span class="muted small">· aturan “${esc(m.aturan)}”</span>` : m.kasir ? ' <span class="muted small">· otomatis</span>' : '');
+  const lawanHtml = (m) => (m.kasir ? `<span class="pill info">Dari kasir</span>${asalLawan(m)}`
+    : m.lawan ? `<span class="mono muted">${esc(m.lawan)}</span> ${esc(m.lawan_nama)}${asalLawan(m)}`
+      : '<span class="pill warn">Belum diberi akun</span>');
+
+  // Satu kotak rekonsiliasi: saldo rekening koran vs saldo buku, beserta penyebab selisih yang biasa
+  function kartuRekening(r, mulai) {
+    const pilih = r.akun === f.rek;
+    const nomor = r.nomor ? `rek. <span class="mono">${esc(r.nomor)}</span>` : '<span class="muted">nomor rekening terisi dari upload pertama</span>';
+    const ubahNomor = isOwner() ? ` <button class="btn ghost sm" data-nomor="${esc(r.akun)}">Ubah nomor</button>` : '';
+    let isi;
+    if (!r.mutasi_terakhir) {
+      isi = '<div class="muted small" style="margin-top:8px">Belum ada mutasi yang diupload.</div>';
+    } else {
+      const selisih = Number(r.selisih);
+      const awal = Number(r.saldo_rekening_awal || 0) - Number(r.saldo_awal_buku || 0);
+      const trf = Number(r.kasir_masuk || 0) - Number(r.transfer_kasir || 0);
+      const lain = Math.round((selisih - awal - trf) * 100) / 100;
+      const sebab = [];
+      if (Math.abs(awal) >= 0.005) sebab.push(`Saldo awal: rekening ${rpSen(r.saldo_rekening_awal)}, di buku ${rpSen(r.saldo_awal_buku)} (isi di tab Saldo awal &amp; pengaturan)`);
+      if (Math.abs(trf) >= 0.005) sebab.push(`Transfer pembeli: masuk di bank ${rpSen(r.kasir_masuk)}, penjualan Transfer di kasir ${rpSen(r.transfer_kasir || 0)}`);
+      if (Math.abs(lain) >= 0.005) sebab.push(`Lainnya ${rpSen(lain)}: jurnal manual ke akun ${esc(r.akun)}, atau mutasi yang belum diupload`);
+      isi = `<table class="tbl" style="margin-top:8px"><tbody>
+          <tr><td>Saldo rekening koran</td><td class="num">${rpSen(r.saldo_rekening)}</td></tr>
+          <tr><td>Saldo buku ${esc(r.akun)}</td><td class="num">${rpSen(r.saldo_buku)}</td></tr>
+          <tr><td><b>Selisih</b></td><td class="num"><b>${rpSen(selisih)}</b> ${Math.abs(selisih) < 0.005 ? '<span class="pill ok">Cocok</span>' : '<span class="pill warn">Belum cocok</span>'}</td></tr>
+        </tbody></table>
+        ${sebab.length ? `<ul class="small" style="margin:8px 0 0;padding-left:18px">${sebab.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+        ${r.belum ? `<div class="small" style="margin-top:8px"><span class="pill warn">${num(r.belum)} belum diberi akun</span> masuk ${rpSen(r.belum_masuk)} · keluar ${rpSen(r.belum_keluar)}
+          <span class="muted">(sementara di 1199)</span></div>` : ''}`;
+    }
+    return `<div data-rek="${esc(r.akun)}" class="klik" tabindex="0" style="border:1px solid ${pilih ? 'var(--accent)' : 'var(--line)'};border-radius:8px;padding:12px;cursor:pointer">
+        <div class="row" style="justify-content:space-between"><b>${esc(r.akun)} · ${esc(namaRek(r.akun))}</b>${r.penerima_transfer ? '<span class="pill info">penerima Transfer kasir</span>' : ''}</div>
+        <div class="small">${nomor}${ubahNomor}</div>
+        ${r.mutasi_terakhir ? `<div class="muted small">Per ${esc(fmtTgl(r.per))} (mutasi terakhir) · ${num(r.jumlah_baris)} transaksi sejak ${esc(fmtTgl(mulai))}</div>` : ''}
+        ${isi}</div>`;
+  }
+
+  async function muatBank(box, masih) {
+    const t = info();
+    const p = periode();
+    const [dari, sampai] = f.status === 'belum' ? [t.tanggal_mulai, '2999-12-31'] : [p.dari, p.sampai];
+    const [ring, rows] = await Promise.all([
+      rpc('keuangan_bank_ringkas', { p_kode_toko: f.toko }),
+      rpc('keuangan_bank_mutasi', { p_kode_toko: f.toko, p_akun: f.rek, p_dari: dari, p_sampai: sampai, p_status: f.status }),
+    ]);
+    if (!masih()) return;
+    const masuk = rows.reduce((s, m) => s + Number(m.masuk), 0);
+    const keluar = rows.reduce((s, m) => s + Number(m.keluar), 0);
+    const judulStatus = { belum: 'belum diberi akun', semua: '', kasir: 'transfer pembeli (dari kasir)' }[f.status];
+    $('#kuJudul', el).textContent = `Bank ${labelToko()}`;
+    $('#kuSub', el).textContent = `${namaRek(f.rek)}${judulStatus ? ` · ${judulStatus}` : ''}${f.status === 'belum' ? ' · semua tanggal' : ` · ${fmtTgl(dari)} – ${fmtTgl(sampai)}`} · ${num(rows.length)} transaksi · masuk ${rpSen(masuk)} · keluar ${rpSen(keluar)}`;
+    const upload = ring.upload;
+    box.innerHTML = `<div class="grid g2" style="margin-bottom:14px">${ring.rekening.map((r) => kartuRekening(r, ring.tanggal_mulai)).join('')}</div>
+      <p class="muted small" style="margin-top:0">Saldo buku Bank harus sama dengan rekening koran. Mutasi dijurnal per hari ke akun lawannya; yang belum diberi akun
+        sementara masuk <b>1199</b>. Transfer pembeli yang sudah dicatat kasir sebagai penjualan Transfer tidak dicatat dua kali.</p>
+      ${rows.length ? `<div class="row" style="margin-bottom:10px">
+          <label class="row small" style="gap:6px"><input type="checkbox" id="bkSemua"> Centang semua</label>
+          <select id="bkLawan" aria-label="Akun untuk baris yang dicentang">${opsiLawan(f.rek, { otomatis: true, kosong: 'Akun untuk yang dicentang…' })}</select>
+          <button class="btn sm primary" id="bkSimpan">Simpan akun</button><span class="muted small" id="bkJml">0 dicentang</span></div>
+        <div class="tbl-wrap" style="max-height:620px;overflow:auto"><table class="tbl"><thead><tr><th></th><th>Tanggal</th><th>Keterangan</th>
+          <th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo</th><th>Akun lawan</th><th></th></tr></thead><tbody id="bkBaris">
+          ${rows.map((m, i) => `<tr data-i="${i}"${m.sebelum_mulai ? ' style="opacity:.6"' : ''}>
+            <td><input type="checkbox" class="bkCek" aria-label="Centang baris ${i + 1}"></td>
+            <td style="white-space:nowrap">${esc(fmtTgl(m.tanggal))}${m.waktu ? `<div class="muted small">${esc(m.waktu.slice(0, 5))}</div>` : ''}</td>
+            <td>${esc(m.keterangan)}${Number(m.biaya) ? `<div class="muted small">kotor ${rpSen(Number(m.masuk) + Number(m.biaya))}, potongan ${rpSen(m.biaya)} → 6107</div>` : ''}
+              ${m.sebelum_mulai ? '<div class="muted small">sebelum pembukuan dimulai (tidak dijurnal)</div>' : ''}</td>
+            <td class="num">${Number(m.masuk) ? rpSen(m.masuk) : ''}</td><td class="num">${Number(m.keluar) ? rpSen(m.keluar) : ''}</td><td class="num">${rpSen(m.saldo)}</td>
+            <td>${lawanHtml(m)}</td><td><button class="btn sm" data-atur="${i}">Pilih akun</button></td></tr>`).join('')}
+        </tbody></table></div>`
+        : `<div class="kosong">${f.status === 'belum' ? `Semua mutasi ${esc(namaRek(f.rek))} sudah diberi akun.` : 'Tidak ada mutasi di periode ini.'}
+          ${f.status !== 'semua' ? ' <button class="btn sm" id="bkLihatSemua">Lihat semua mutasi</button>' : ''}</div>`}
+      <h3 style="margin:18px 0 6px">Riwayat upload</h3>
+      ${upload.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Diupload</th><th>Rekening</th><th>File</th><th>Periode</th><th class="num">Baris baru</th>
+          <th class="num">Saldo akhir</th><th>Status</th></tr></thead><tbody>
+        ${upload.map((u, i) => `<tr${u.dibatalkan_at ? ' style="opacity:.6"' : ''}><td>${esc(fmtWaktu(u.diupload_at))}${u.oleh ? `<div class="muted small">${esc(u.oleh)}</div>` : ''}</td>
+          <td>${esc(u.akun)} · ${esc(u.bank)}</td><td>${esc(u.nama_file)}</td><td style="white-space:nowrap">${esc(fmtTgl(u.dari))} – ${esc(fmtTgl(u.sampai))}</td>
+          <td class="num">${num(u.baris_baru)} / ${num(u.jumlah_baris)}</td><td class="num">${rpSen(u.saldo_akhir)}</td>
+          <td>${u.dibatalkan_at ? `<span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(fmtWaktu(u.dibatalkan_at))} · ${esc(u.alasan_batal || '')}</span>`
+            : isOwner() ? `<button class="btn sm danger" data-batal-up="${i}">Batalkan</button>` : '<span class="pill ok">Aktif</span>'}</td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="kosong">Belum ada mutasi yang diupload. Klik <b>Upload mutasi</b>.</div>'}`;
+
+    const pilihRek = (d) => { if (d && d.dataset.rek !== f.rek) { f.rek = d.dataset.rek; $('#kuRek', el).value = f.rek; muat(); } };
+    box.querySelectorAll('[data-rek]').forEach((d) => {
+      d.addEventListener('click', (e) => { if (!e.target.closest('button')) pilihRek(d); });
+      d.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === d) pilihRek(d); });
+    });
+    box.querySelectorAll('[data-nomor]').forEach((b) => b.addEventListener('click', () => ubahNomor(ring.rekening.find((r) => r.akun === b.dataset.nomor))));
+    box.querySelectorAll('[data-batal-up]').forEach((b) => b.addEventListener('click', () => batalUpload(upload[Number(b.dataset.batalUp)])));
+    const semuaBtn = $('#bkLihatSemua', box);
+    if (semuaBtn) semuaBtn.addEventListener('click', () => { f.status = 'semua'; tampil(); });
+    unduh = () => unduhXlsxAoa(`Mutasi_${namaRek(f.rek).replace(' ', '')}_${f.toko}_${f.status === 'belum' ? 'belum-diberi-akun' : `${dari}_${sampai}`}.xlsx`, [['Mutasi', [
+      ['Tanggal', 'Waktu', 'Keterangan', 'Masuk', 'Keluar', 'Potongan', 'Saldo', 'Akun lawan', 'Nama akun', 'Asal akun'],
+      ...rows.map((m) => [m.tanggal, m.waktu || '', m.keterangan, Number(m.masuk), Number(m.keluar), Number(m.biaya), Number(m.saldo),
+        m.kasir ? 'KASIR' : m.lawan || '', m.kasir ? 'Sudah dicatat dari kasir' : m.lawan_nama || 'Belum diberi akun',
+        m.manual ? 'dipilih' : m.aturan ? `aturan: ${m.aturan}` : m.kasir ? 'otomatis' : '']),
+    ], [11, 9, 60, 15, 15, 12, 16, 10, 30, 22]]]);
+    if (!rows.length) return;
+
+    const tercentang = () => $$('.bkCek', box).map((c, i) => (c.checked ? rows[i] : null)).filter(Boolean);
+    const hitungCek = () => { $('#bkJml', box).textContent = `${num(tercentang().length)} dicentang`; };
+    $('#bkSemua', box).addEventListener('change', (e) => { $$('.bkCek', box).forEach((c) => { c.checked = e.target.checked; }); hitungCek(); });
+    $('#bkBaris', box).addEventListener('change', (e) => { if (e.target.classList.contains('bkCek')) hitungCek(); });
+    $('#bkBaris', box).addEventListener('click', (e) => { const b = e.target.closest('[data-atur]'); if (b) aturBaris(rows[Number(b.dataset.atur)], rows); });
+    $('#bkSimpan', box).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+      const pilih = tercentang();
+      const v = $('#bkLawan', box).value;
+      if (!pilih.length) { toast('Centang baris mutasinya dulu.', 'bad'); return; }
+      if (!v) { toast('Pilih akunnya dulu.', 'bad'); return; }
+      const n = await rpc('keuangan_bank_atur', { p_kode_toko: f.toko, p_ids: pilih.map((m) => m.id), p_lawan: v === 'AUTO' ? null : v });
+      toast(`${num(n)} baris disimpan.`);
+      muat();
+    }));
+  }
+
+  // Kata kunci awal untuk aturan dari satu baris: kata-kata tanpa angka di depan keterangan
+  const tebakKunci = (ket) => String(ket || '').split(/\s+/).filter((w) => w.length > 1 && !/\d/.test(w)).slice(0, 3).join(' ');
+  const cocokKunci = (m, kunci, cara) => (cara === 'sama' ? m.keterangan.toUpperCase() === kunci.toUpperCase() : m.keterangan.toUpperCase().includes(kunci.toUpperCase()));
+
+  function aturBaris(m, rows) {
+    const masukUang = Number(m.masuk) > 0;
+    const nilai = masukUang ? `masuk ${rpSen(m.masuk)}` : `keluar ${rpSen(m.keluar)}`;
+    modal({
+      judul: 'Akun untuk mutasi', lebar: true,
+      isi: `<p style="margin-top:0"><b>${esc(fmtTgl(m.tanggal))}</b> · ${esc(m.keterangan)} · ${nilai}</p>
+        <div class="form">
+          <label class="f">Akun lawan<select id="baLawan">${opsiLawan(f.rek, { kasir: masukUang, otomatis: m.manual, kosong: 'Pilih akun…' })}</select></label>
+          <label class="row small" style="gap:6px"><input type="checkbox" id="baAturan"> Jadikan aturan: mutasi ${masukUang ? 'masuk' : 'keluar'} lain yang keterangannya</label>
+          <div class="row" id="baKotak" hidden><select id="baCocok" aria-label="Cara cocok"><option value="berisi">berisi</option><option value="sama">sama persis dengan</option></select>
+            <input id="baKunci" value="${esc(tebakKunci(m.keterangan))}" style="min-width:260px" aria-label="Kata kunci"><span class="muted small" id="baJml"></span></div>
+          <p class="muted small" style="margin:0">Pilih <b>1105 Pindah Dana Antar Rekening</b> untuk pindah uang antar rekening toko. Aturan dipakai juga untuk mutasi yang diupload nanti;
+            akun yang dipilih sendiri tidak diubah aturan.</p>
+        </div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: mm }) => {
+        const v = $('#baLawan', mm).value;
+        if (!v) { toast('Pilih akunnya dulu.', 'bad'); return; }
+        const pakaiAturan = $('#baAturan', mm).checked && v !== 'AUTO';
+        const kunci = $('#baKunci', mm).value.trim();
+        if (pakaiAturan && kunci.length < 3) { toast('Kata kunci aturan minimal 3 huruf.', 'bad'); return; }
+        await rpc('keuangan_bank_atur', { p_kode_toko: f.toko, p_ids: [m.id], p_lawan: v === 'AUTO' ? null : v });
+        let pesan = 'Akun disimpan.';
+        if (pakaiAturan) {
+          const h = await rpc('keuangan_bank_simpan_aturan', { p: { kata_kunci: kunci, cocok: $('#baCocok', mm).value, arah: masukUang ? 'masuk' : 'keluar', lawan: v, urutan: 100, aktif: true } });
+          pesan = `Akun dan aturan disimpan. Aturan dipakai di ${num(h.diterapkan)} mutasi lain.`;
+        }
+        tutup(); toast(pesan); muat();
+      } }],
+      onBuka: (mm) => {
+        const hitung = () => {
+          const kunci = $('#baKunci', mm).value.trim();
+          const n = kunci.length < 3 ? 0 : rows.filter((x) => x.id !== m.id && (Number(x.masuk) > 0) === masukUang && cocokKunci(x, kunci, $('#baCocok', mm).value)).length;
+          $('#baJml', mm).textContent = kunci.length < 3 ? 'minimal 3 huruf' : `cocok dengan ${num(n)} mutasi lain di daftar ini`;
+        };
+        $('#baAturan', mm).addEventListener('change', (e) => { $('#baKotak', mm).hidden = !e.target.checked; hitung(); });
+        $('#baKunci', mm).addEventListener('input', hitung);
+        $('#baCocok', mm).addEventListener('change', hitung);
+        if (m.kasir) $('#baLawan', mm).value = 'KASIR';
+        else if (m.lawan) $('#baLawan', mm).value = m.lawan;
+      },
+    });
+  }
+
+  // Upload file mutasi: dibaca & diperiksa di browser, dipratinjau, lalu disimpan (server memeriksa saldo sekali lagi)
+  function formUpload() {
+    let hasil = null;
+    let namaFile = '';
+    modal({
+      judul: `Upload mutasi bank · ${labelToko()}`, lebar: true,
+      isi: `<div class="form">
+          <label class="f">File mutasi<input type="file" id="buFile" accept=".xlsx,.xls,.pdf"></label>
+          <p class="muted small" style="margin:0"><b>BCA</b>: file Excel mutasi rekening. <b>BTN</b>: e-statement PDF. Saldo tiap baris diperiksa;
+            transaksi yang sudah pernah diupload dilewati, jadi file yang tumpang-tindih aman diupload.</p>
+          <div id="buPrev"></div></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan mutasi', kelas: 'primary', onClick: async ({ tutup }) => {
+        if (!hasil) { toast('Pilih file mutasinya dulu.', 'bad'); return; }
+        const akun = hasil.bank === 'BCA' ? '1103' : '1104';
+        const r = await rpc('keuangan_bank_upload', { p_kode_toko: f.toko, p_akun: akun, p_file: { ...hasil, nama_file: namaFile } });
+        tutup();
+        f.rek = akun;
+        f.status = r.belum ? 'belum' : 'semua';
+        if (f.status === 'semua') Object.assign(periode(), { dari: hasil.dari, sampai: hasil.sampai, pilihan: 'atur' });
+        tampil();
+        modal({
+          judul: 'Mutasi disimpan',
+          isi: `${r.peringatan ? `<div class="alert warn" style="margin-bottom:10px">${esc(r.peringatan)}</div>` : ''}
+            <ul style="margin:0;padding-left:18px">
+              <li>${num(r.baru)} transaksi baru disimpan${r.dilewati ? `, ${num(r.dilewati)} sudah pernah diupload (dilewati)` : ''}.</li>
+              ${r.upload_id ? `<li>${num(r.diberi_akun)} diberi akun otomatis oleh aturan.</li>
+              <li>${num(r.kasir)} transfer pembeli (sudah dicatat dari kasir, tidak dijurnal dua kali).</li>
+              <li>${r.belum ? `<b>${num(r.belum)} belum diberi akun</b>: pilih akunnya di daftar.` : 'Semua transaksi sudah diberi akun.'}</li>
+              ${r.sebelum_mulai ? `<li>${num(r.sebelum_mulai)} transaksi sebelum pembukuan dimulai (tidak dijurnal; saldonya untuk pembanding saldo awal).</li>` : ''}
+              ${r.nomor_disimpan ? `<li>Nomor rekening ${esc(hasil.nomor)} disimpan untuk ${esc(namaRek(akun))}.</li>` : ''}` : ''}
+            </ul>`,
+          aksi: [{ label: 'Tutup', kelas: 'primary' }],
+        });
+      } }],
+      onBuka: (m) => {
+        $('#buFile', m).addEventListener('change', async (e) => {
+          const file = e.target.files[0];
+          hasil = null;
+          const prev = $('#buPrev', m);
+          if (!file) { prev.innerHTML = ''; return; }
+          prev.innerHTML = '<div class="kosong">Membaca file…</div>';
+          try {
+            const h = await bacaFileBank(file);
+            const rk = MbBank.ringkas(h);
+            const akun = h.bank === 'BCA' ? '1103' : '1104';
+            hasil = h;
+            namaFile = file.name;
+            prev.innerHTML = `<div class="alert ok" style="margin-bottom:10px">Saldo tiap baris cocok. Siap disimpan ke <b>${akun} ${esc(namaRek(akun))}</b>.</div>
+              <table class="tbl"><tbody>
+                <tr><td>Rekening</td><td>Bank ${esc(h.bank)} <span class="mono">${esc(h.nomor || '-')}</span>${h.nama ? ` · ${esc(h.nama)}` : ''}</td></tr>
+                <tr><td>Periode</td><td>${esc(fmtTgl(h.dari))} – ${esc(fmtTgl(h.sampai))}</td></tr>
+                <tr><td>Saldo awal → akhir</td><td>${rpSen(h.saldo_awal)} → ${rpSen(h.saldo_akhir)}</td></tr>
+                <tr><td>Transaksi</td><td>${num(rk.jumlah)} · masuk ${rpSen(rk.masuk)} · keluar ${rpSen(rk.keluar)}</td></tr>
+              </tbody></table>
+              ${h.catatan.length ? `<ul class="muted small" style="margin:8px 0 0;padding-left:18px">${h.catatan.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}`;
+          } catch (err) {
+            prev.innerHTML = `<div class="alert bad">${esc(pesanError(err))}</div>`;
+          }
+        });
+      },
+    });
+  }
+
+  function batalUpload(u) {
+    modal({
+      judul: `Batalkan upload ${u.bank}`,
+      isi: `<p style="margin-top:0">${esc(u.nama_file)} · ${esc(fmtTgl(u.dari))} – ${esc(fmtTgl(u.sampai))} · ${num(u.baris_baru)} transaksi.
+          Transaksinya tidak dijurnal lagi dan file yang benar bisa diupload ulang. Riwayat upload tetap tercatat.</p>
+        <label class="f">Alasan<input id="buAlasan" placeholder="mis. salah rekening, file terpotong"></label>`,
+      aksi: [{ label: 'Tutup' }, { label: 'Batalkan upload', kelas: 'danger', onClick: async ({ tutup, el: m }) => {
+        const alasan = $('#buAlasan', m).value.trim();
+        if (!alasan) { toast('Isi alasannya dulu.', 'bad'); return; }
+        await rpc('keuangan_bank_batal_upload', { p_upload_id: u.id, p_alasan: alasan });
+        tutup(); toast('Upload dibatalkan.'); muat();
+      } }],
+    });
+  }
+
+  function ubahNomor(r) {
+    modal({
+      judul: `Nomor rekening ${namaRek(r.akun)}`,
+      isi: `<label class="f">Nomor rekening<input id="bnNomor" inputmode="numeric" value="${esc(r.nomor || '')}" placeholder="kosongkan = terisi dari upload berikutnya"></label>
+        <p class="muted small">File mutasi dengan nomor rekening lain akan ditolak, supaya mutasi rekening pribadi atau toko lain tidak ikut masuk.</p>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        await rpc('keuangan_bank_atur_rekening', { p_kode_toko: f.toko, p_akun: r.akun, p_nomor: $('#bnNomor', m).value });
+        tutup(); toast('Nomor rekening disimpan.'); muat();
+      } }],
+    });
+  }
+
+  // Aturan akun otomatis (berlaku untuk semua toko)
+  function daftarAturan() {
+    const ARAH = { masuk: 'Uang masuk', keluar: 'Uang keluar' };
+    let daftarA = [];
+    const isiTabel = () => `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Keterangan</th><th>Arah</th><th class="num">Batas nilai</th><th>Akun</th>
+        <th class="num">Urutan</th><th class="num">Dipakai</th><th></th></tr></thead><tbody>
+      ${daftarA.map((a, i) => `<tr${a.aktif ? '' : ' style="opacity:.55"'}><td>${a.cocok === 'sama' ? 'sama persis' : 'berisi'} <b>${esc(a.kata_kunci)}</b>${a.aktif ? '' : ' <span class="pill">nonaktif</span>'}</td>
+        <td>${esc(ARAH[a.arah] || 'Semua')}</td><td class="num">${a.jumlah_maks ? `≤ ${rpSen(a.jumlah_maks)}` : ''}</td>
+        <td>${a.kasir ? '<span class="pill info">Dari kasir</span>' : `<span class="mono muted">${esc(a.lawan)}</span> ${esc(a.lawan_nama || '')}`}</td>
+        <td class="num">${num(a.urutan)}</td><td class="num">${num(a.dipakai)}</td><td><button class="btn sm" data-ubah="${i}">Ubah</button></td></tr>`).join('')}
+      </tbody></table></div>`;
+    let dlg = null;
+    const segarkan = async () => {
+      daftarA = await rpc('keuangan_bank_daftar_aturan');
+      if (dlg && dlg.el.isConnected) $('#arIsi', dlg.el).innerHTML = isiTabel();
+    };
+    dlg = modal({
+      judul: 'Aturan akun mutasi bank', lebar: true,
+      isi: `<p class="muted small" style="margin-top:0">Mutasi yang keterangannya cocok langsung diberi akun. Bila beberapa aturan cocok, yang urutannya paling kecil dipakai.
+          Aturan berlaku untuk semua toko; akun yang dipilih sendiri di daftar mutasi tidak diubah.</p>
+        <div id="arIsi"><div class="kosong">Memuat…</div></div>`,
+      aksi: [{ label: 'Pakai ulang aturan', onClick: async () => {
+        const n = await rpc('keuangan_bank_terapkan_aturan', { p_kode_toko: f.toko });
+        toast(`${num(n)} mutasi diperbarui.`); await segarkan();
+      } }, { label: 'Aturan baru', onClick: () => formAturan(null, segarkan) }, { label: 'Tutup', kelas: 'primary', onClick: ({ tutup }) => { tutup(); muat(); } }],
+      onBuka: (m) => {
+        $('#arIsi', m).addEventListener('click', (e) => { const b = e.target.closest('[data-ubah]'); if (b) formAturan(daftarA[Number(b.dataset.ubah)], segarkan); });
+      },
+    });
+    segarkan().catch((e) => { $('#arIsi', dlg.el).innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; });
+  }
+
+  function formAturan(a, selesai) {
+    const x = a || { kata_kunci: '', cocok: 'berisi', arah: 'keluar', jumlah_maks: null, lawan: '', kasir: false, urutan: 100, aktif: true };
+    modal({
+      judul: a ? 'Ubah aturan' : 'Aturan baru',
+      isi: `<div class="form">
+          <div class="grid g2"><label class="f">Keterangan<select id="afCocok"><option value="berisi">berisi</option><option value="sama">sama persis dengan</option></select></label>
+            <label class="f">Kata kunci<input id="afKunci" value="${esc(x.kata_kunci)}" placeholder="mis. BIZNET"></label></div>
+          <div class="grid g2"><label class="f">Arah<select id="afArah"><option value="">Semua</option><option value="masuk">Uang masuk</option><option value="keluar">Uang keluar</option></select></label>
+            <label class="f">Batas nilai (boleh kosong)<input id="afMaks" inputmode="decimal" value="${x.jumlah_maks ? esc(new Intl.NumberFormat('id-ID').format(x.jumlah_maks)) : ''}" placeholder="mis. 2.500 untuk biaya transfer"></label></div>
+          <label class="f">Akun<select id="afLawan">${opsiLawan('', { kasir: true })}</select></label>
+          <div class="grid g2"><label class="f">Urutan (kecil dipakai dulu)<input id="afUrut" inputmode="numeric" value="${esc(x.urutan)}"></label>
+            <label class="row small" style="gap:6px;align-self:end"><input type="checkbox" id="afAktif" ${x.aktif ? 'checked' : ''}> Aktif</label></div>
+        </div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan aturan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        const maks = $('#afMaks', m).value.trim();
+        const nilaiMaks = maks ? Number(maks.replace(/\./g, '').replace(',', '.')) : null;
+        if (maks && !(nilaiMaks > 0)) { toast('Batas nilai harus angka lebih dari 0.', 'bad'); return; }
+        const h = await rpc('keuangan_bank_simpan_aturan', { p: { id: a ? a.id : null, kata_kunci: $('#afKunci', m).value, cocok: $('#afCocok', m).value, arah: $('#afArah', m).value || null,
+          jumlah_maks: nilaiMaks, lawan: $('#afLawan', m).value, urutan: Number($('#afUrut', m).value) || 100, aktif: $('#afAktif', m).checked } });
+        tutup(); toast(`Aturan disimpan, dipakai di ${num(h.diterapkan)} mutasi.`);
+        await selesai();
+      } }],
+      onBuka: (m) => {
+        $('#afCocok', m).value = x.cocok;
+        $('#afArah', m).value = x.arah || '';
+        $('#afLawan', m).value = x.kasir ? 'KASIR' : x.lawan || '';
+      },
+    });
   }
 
   tampilInfo();

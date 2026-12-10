@@ -13,6 +13,7 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "pdfjs-dist": "3.11.174",
     "xlsx-js-style": "^1.2.0"
   }
 }

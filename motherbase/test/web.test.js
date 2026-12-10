@@ -40,6 +40,29 @@ function fileAccurate() {
   return f;
 }
 
+// PDF teks sederhana: halaman = [[[str, x, y], ...]] (Helvetica 8pt, tiap teks di posisi pasti)
+function pdfTeks(halaman) {
+  const obj = [];
+  const tambah = (s) => { obj.push(s); return obj.length; };
+  tambah('<< /Type /Catalog /Pages 2 0 R >>');
+  tambah(''); // Pages, diisi nanti
+  const font = tambah('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  const kids = [];
+  for (const items of halaman) {
+    const isi = items.map(([s, x, y]) => `BT /F1 8 Tf 1 0 0 1 ${x} ${y} Tm (${String(s).replace(/[\\()]/g, (c) => `\\${c}`)}) Tj ET`).join('\n');
+    const c = tambah(`<< /Length ${Buffer.byteLength(isi, 'latin1')} >>\nstream\n${isi}\nendstream`);
+    kids.push(tambah(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${c} 0 R >>`));
+  }
+  obj[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
+  let out = '%PDF-1.4\n';
+  const off = [];
+  obj.forEach((o, i) => { off.push(Buffer.byteLength(out, 'latin1')); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = Buffer.byteLength(out, 'latin1');
+  out += `xref\n0 ${obj.length + 1}\n0000000000 65535 f \n${off.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${obj.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
 (async () => {
   const dbUrl = process.env.MB_DATABASE_URL;
   if (!dbUrl) { console.log('Isi MB_DATABASE_URL (database ini dibuat ulang).'); process.exit(2); }
@@ -967,7 +990,7 @@ function fileAccurate() {
     await buka('keuangan');
     await page.waitForSelector('#kuToko');
     assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM'], 'toko keuangan aktif, urut toko');
-    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'pengaturan']);
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'pengaturan']);
     await page.waitForSelector('#kuIsi .alert.ok');
     assert.match(await page.textContent('#kuInfo'), /Saldo awal Tropodo .* belum diisi/);
     // Saldo awal: Kas Besar + Bank BTN − Utang Usaha → selisih ke Ekuitas Saldo Awal
@@ -1045,6 +1068,148 @@ function fileAccurate() {
     await shot('13b-keuangan-jurnal');
     ok('keuangan (owner): toko aktif, saldo awal (selisih ke Ekuitas Saldo Awal), neraca seimbang & Excel, jurnal manual (harus seimbang), laba rugi = omzet Penjualan, klik akun → buku besar, batal jurnal dengan alasan');
 
+    // Keuangan → Bank (owner): upload e-statement BTN (PDF) & mutasi BCA (Excel), akun otomatis, pilih akun + aturan, rekonsiliasi cocok
+    assert.ok(transferTrp > 0, 'data contoh punya penjualan Transfer');
+    const [thK, blK, hrK] = perKu.split('-').map(Number);
+    const akhirBln = new Date(Date.UTC(thK, blK, 0)).getUTCDate();
+    const dmyK = `${String(hrK).padStart(2, '0')}/${String(blK).padStart(2, '0')}/${thK}`;
+    const idr = (v) => v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const BLN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    const kepalaBtn = (y) => [['Tgl & Waktu', 54, y], ['Date & Time', 63, y - 14], ['Jenis Transaksi', 207, y], ['Debit (IDR)', 358, y], ['Debit (IDR)', 366, y - 14],
+      ['Kredit (IDR)', 427, y], ['Credit (IDR)', 435, y - 14], ['Saldo(IDR)', 500, y], ['Balance (IDR)', 502, y - 14]];
+    const saldoBtn = [2500000 + transferTrp, 2610000 + transferTrp, 2110000 + transferTrp, 2107500 + transferTrp];
+    const trxBtn = (y, jam, ket, d, k, s) => [[`${dmyK} ${jam}`, 41, y], ...ket.map((t, i) => [t, 138, y - 4 - i * 10]), [idr(d), 355, y], [idr(k), 427, y], [idr(s), 492, y]];
+    const fileBtn = path.join(OUT, 'estatement_btn_uji.pdf');
+    fs.writeFileSync(fileBtn, pdfTeks([
+      [['Mutasi Rekening', 34, 735], ['Account Statement', 34, 721], ['TOKO TROPODO', 36, 694], ['5801999000001', 36, 677],
+        [`01 ${BLN[blK - 1]} ${thK} s/d ${akhirBln} ${BLN[blK - 1]} ${thK}`, 391, 677], ...kepalaBtn(634),
+        ['Saldo Awal', 41, 584], ['Begining Balance', 41, 575], ['2.500.000,00', 492, 580],
+        ...trxBtn(554, '08:00:00', ['TRANSFER MASUK', 'SITI PEMBELI'], 0, transferTrp, saldoBtn[0]),
+        ...trxBtn(514, '09:00:00', ['POST GL SA CA CA', 'SETTLEQRS 405801 4791242055'], 0, 110000, saldoBtn[1]),
+        ...trxBtn(474, '10:00:00', ['BIFAST Outgoing', 'PT PEMASOK JAYA 0099'], 500000, 0, saldoBtn[2]),
+        ...trxBtn(434, '10:00:01', ['BIFAST Outgoing', 'Biaya'], 2500, 0, saldoBtn[3]), ['1', 566, 52]],
+      [...kepalaBtn(634), ['Total', 41, 600], [idr(502500), 355, 595], [idr(transferTrp + 110000), 427, 595],
+        ['Saldo akhir', 41, 560], ['Ending Balance', 41, 551], [idr(saldoBtn[3]), 492, 555], ['2', 566, 52]],
+    ]));
+    const BLS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    const fileBca = (nama, ubah = (r) => r) => {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ubah([
+        ['Tanggal', 'Keterangan', 'Cabang', 'Mutasi', 'Jenis Transaksi', 'Saldo'],
+        [dmyK, 'SETORAN TUNAI VIA CDM 0101 TOKO TROPODO', '0000', 1000000, 'CR', 1000000],
+        [dmyK, 'KR OTOMATIS - MID : 885000000001 TOKO UJI TGH:     207500.00 DDR:        311.25  ', '0000', 207188.75, 'CR', 1207188.75],
+        [], ['Saldo Awal :', '0.0'], ['Total Kredit :', '1207188.75'], ['Total Debit :', '0.0'], ['Saldo Akhir :', '1207188.75'],
+      ])), `01234567890_1${BLS[blK - 1]}${thK}-${akhirBln}${BLS[blK - 1]}${thK}`);
+      const fx = path.join(OUT, nama);
+      XLSX.writeFile(wb, fx);
+      return fx;
+    };
+    const bukaUpload = async (file) => {
+      await page.click('#kuUpload');
+      await page.waitForSelector('#buFile');
+      await page.setInputFiles('#buFile', file);
+      await page.waitForSelector('#buPrev .alert');
+    };
+    const simpanUpload = async () => {
+      await page.click('.modal-kaki .btn.primary:has-text("Simpan mutasi")');
+      await page.waitForSelector('.modal:has-text("Mutasi disimpan")');
+      const teks = await page.innerText('.modal .modal-isi');
+      await page.click('.modal-kaki .btn.primary:has-text("Tutup")');
+      await page.waitForSelector('#kuIsi [data-rek]');
+      return teks.replace(/\s+/g, ' ');
+    };
+    await page.click('#kuTab [data-t="bank"]');
+    await page.waitForSelector('#kuIsi [data-rek="1104"]');
+    assert.match(await page.textContent('#kuIsi'), /Belum ada mutasi yang diupload/);
+    await bukaUpload(fileBtn);
+    const prevBtn = (await page.innerText('#buPrev')).replace(/\s+/g, ' ');
+    assert.match(prevBtn, /Saldo tiap baris cocok\. Siap disimpan ke 1104 Bank BTN/);
+    assert.match(prevBtn, /Bank BTN 5801999000001 · TOKO TROPODO/);
+    assert.match(prevBtn, /4 · masuk Rp [\d.,]+ · keluar Rp 502\.500/);
+    await shot('13c-keuangan-bank-upload');
+    let hasilUp = await simpanUpload();
+    assert.match(hasilUp, /4 transaksi baru disimpan\./);
+    assert.match(hasilUp, /2 diberi akun otomatis .* 1 transfer pembeli .* 1 belum diberi akun.*Nomor rekening 5801999000001 disimpan/);
+    // Hanya baris yang belum diberi akun: BIFAST ke pemasok (biaya BIFAST 2.500 kena aturan bawaan)
+    await page.waitForSelector('#bkBaris tr');
+    assert.deepStrictEqual(await page.$$eval('#bkBaris tr', (r) => r.map((x) => x.cells[2].textContent.trim())), ['BIFAST Outgoing PT PEMASOK JAYA 0099']);
+    await page.click('#bkBaris [data-atur="0"]');
+    await page.waitForSelector('#baLawan');
+    assert.strictEqual(await page.locator('#baLawan option[value="KASIR"]').count(), 0, 'uang keluar tidak bisa ditandai dari kasir');
+    await page.selectOption('#baLawan', '2101');
+    await page.check('#baAturan');
+    await page.fill('#baKunci', 'PT PEMASOK');
+    assert.match(await page.textContent('#baJml'), /cocok dengan 0 mutasi lain/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Akun dan aturan disimpan/);
+    await page.waitForSelector('#kuIsi .kosong:has-text("sudah diberi akun")');
+    await tungguDb("select string_agg(coalesce(lawan, '-') || ':' || kasir || ':' || (diatur_at is not null), ',' order by tanggal, waktu) from bank_mutasi where kode_toko = 'TRP' and akun = '1104' and not batal",
+      ['-:true:false,1102:false:false,2101:false:true,6107:false:false']);
+    assert.deepStrictEqual(await db("select lawan, arah from bank_aturan where kata_kunci = 'PT PEMASOK'"), [{ lawan: '2101', arah: 'keluar' }]);
+    // Rekonsiliasi BTN: saldo buku = rekening koran
+    const kartuBtn = (await page.innerText('#kuIsi [data-rek="1104"]')).replace(/\s+/g, ' ');
+    assert.match(kartuBtn, /rek\. 5801999000001/);
+    assert.match(kartuBtn, /Selisih Rp 0 Cocok/);
+    assert.strictEqual(await page.locator('#kuIsi [data-rek="1104"] .pill.warn').count(), 0);
+    // Upload ulang file yang sama: semua dilewati
+    await bukaUpload(fileBtn);
+    hasilUp = await simpanUpload();
+    assert.match(hasilUp, /0 transaksi baru disimpan, 4 sudah pernah diupload \(dilewati\)/);
+    // File salah ditolak sebelum disimpan
+    await bukaUpload(fileBca('bca_salah.xlsx', (r) => { r[2][5] = 1207188.70; return r; }));
+    assert.match(await page.textContent('#buPrev .alert.bad'), /Saldo baris 2 .*tidak cocok/);
+    await page.setInputFiles('#buFile', fileAccurate());
+    await page.waitForSelector('#buPrev .alert.bad:has-text("bukan mutasi rekening BCA")');
+    await page.click('.modal .tutup');
+    // BCA: setoran tunai (aturan → Kas Besar) dan KR OTOMATIS (masuk bersih, potongan MDR ke 6107)
+    await bukaUpload(fileBca('mutasi_bca_uji.xlsx'));
+    assert.match(await page.textContent('#buPrev'), /Siap disimpan ke 1103 Bank BCA/);
+    hasilUp = await simpanUpload();
+    assert.match(hasilUp, /2 transaksi baru disimpan\..*2 diberi akun otomatis.*Semua transaksi sudah diberi akun/);
+    assert.strictEqual(await page.inputValue('#kuRek'), '1103');
+    assert.strictEqual(await page.inputValue('#kuStatus'), 'semua');
+    await page.waitForSelector('#bkBaris tr');
+    const barisBca = await page.$$eval('#bkBaris tr', (r) => r.map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
+    assert.strictEqual(barisBca.length, 2);
+    assert.match(barisBca[0], /SETORAN TUNAI .*Rp 1\.000\.000 .*1101 Kas Besar · aturan “SETORAN TUNAI”/);
+    assert.match(barisBca[1], /kotor Rp 207\.500, potongan Rp 311,25 → 6107 .*Rp 207\.188,75 .*1102/);
+    assert.match((await page.innerText('#kuIsi [data-rek="1103"]')).replace(/\s+/g, ' '), /Saldo rekening koran Rp 1\.207\.188,75 Saldo buku 1103 Rp 1\.207\.188,75 Selisih Rp 0 Cocok/);
+    const [xlsBank] = await Promise.all([page.waitForEvent('download'), page.click('#kuUnduh')]);
+    assert.match(xlsBank.suggestedFilename(), /^Mutasi_BankBCA_TRP_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    const aoaBank = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsBank.path()).Sheets.Mutasi, { header: 1, defval: '' });
+    assert.deepStrictEqual(aoaBank.slice(1).map((r) => [r[3], r[5], r[7]]), [[1000000, 0, '1101'], [207188.75, 311.25, '1102']]);
+    await shot('13d-keuangan-bank');
+    // Aturan akun: daftar dengan jumlah pemakaian
+    await page.click('#kuAturan');
+    await page.waitForSelector('#arIsi tbody tr');
+    const sel = await page.$$eval('#arIsi tbody tr', (r) => r.map((x) => [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim())));
+    const aturanKu = (k) => sel.find((c) => c[0] === k);
+    assert.deepStrictEqual(aturanKu('berisi PT PEMASOK').slice(1, 6), ['Uang keluar', '', '2101 Utang Usaha', '100', '0']);
+    assert.deepStrictEqual(aturanKu('berisi SETTLEQRS').slice(1, 6).filter((_, i) => i !== 2), ['Uang masuk', '', '30', '1']);
+    await page.click('.modal-kaki .btn.primary:has-text("Tutup")');
+    // Batal upload BCA (owner, dengan alasan), lalu file yang sama boleh diupload ulang
+    await page.click('#kuIsi tr:has-text("1103 · BCA") [data-batal-up]');
+    await page.fill('#buAlasan', 'Salah rekening');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/Upload dibatalkan/);
+    await page.waitForSelector('#kuIsi .pill.bad:has-text("Dibatalkan")');
+    await tungguDb("select count(*) filter (where batal)::int as batal, count(*) filter (where not batal)::int as aktif from bank_mutasi where kode_toko = 'TRP' and akun = '1103'", [2, 0]);
+    await bukaUpload(fileBca('mutasi_bca_uji.xlsx'));
+    hasilUp = await simpanUpload();
+    assert.match(hasilUp, /2 transaksi baru disimpan\./);
+    // Neraca tetap seimbang; Bank BCA & BTN = rekening koran, setoran tunai mengurangi Kas Besar
+    await page.click('#kuTab [data-t="neraca"]');
+    await page.waitForSelector('#kuIsi tr[data-akun="1103"]');
+    assert.match(await page.textContent('#kuIsi .alert'), /Neraca seimbang/);
+    assert.deepStrictEqual([await nilaiAkun('1103'), await nilaiAkun('1104'), await nilaiAkun('1101')],
+      [1207189, Math.round(saldoBtn[3]), Math.round(await saldoDb('1101', perKu))]);
+    assert.strictEqual(await saldoDb('1101', perKu), kasKu - 1000000);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.selectOption('#kuSumber', 'otomatis');
+    await page.waitForSelector(`#kuIsi .mono:has-text("BTN-${perKu.replace(/-/g, '')}")`);
+    assert.ok(await page.locator('#kuIsi .pill:has-text("Mutasi bank")').count() > 0);
+    ok('keuangan bank (owner): upload e-statement BTN (PDF) & mutasi BCA (Excel) dengan pratinjau, file salah ditolak, upload ulang dilewati, akun otomatis (aturan, transfer pembeli dari kasir, potongan MDR), pilih akun + aturan baru, rekonsiliasi cocok, Excel, batal upload lalu upload ulang, neraca seimbang');
+
     // Keuangan (admin kantor): bisa melihat dan membuat jurnal, saldo awal & batal jurnal hanya owner
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
@@ -1061,10 +1226,15 @@ function fileAccurate() {
     await page.waitForSelector('#kuBaru');
     await page.waitForSelector('#kuIsi tbody tr');
     assert.strictEqual(await page.locator('#kuIsi [data-batal]').count(), 0, 'admin kantor tidak bisa membatalkan jurnal');
+    await page.click('#kuTab [data-t="bank"]');
+    await page.waitForSelector('#kuIsi [data-rek="1104"]');
+    await page.waitForSelector('#kuUpload');
+    assert.deepStrictEqual([await page.locator('#kuIsi [data-batal-up]').count(), await page.locator('#kuIsi [data-nomor]').count()], [0, 0],
+      'admin kantor: tanpa batal upload & ubah nomor rekening');
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('owner@contoh.local', 'owner123');
-    ok('keuangan (admin kantor): melihat neraca & jurnal, saldo awal terkunci, tanpa tombol batal jurnal');
+    ok('keuangan (admin kantor): melihat neraca & jurnal, saldo awal terkunci, tanpa tombol batal jurnal; tab Bank tanpa batal upload & ubah nomor rekening');
 
     assert.strictEqual(await page.locator('.nav a[data-h="principal"]').count(), 0, 'menu Principal sudah dihapus');
     await buka('asisten');

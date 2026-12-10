@@ -162,7 +162,9 @@ function createServer({ pool, jwtSecret, anonKey, anthropicFactory, log = () => 
       for (const inp of info.inputs) {
         if (!(inp.name in args)) continue;
         const v = args[inp.name];
-        values.push(v === null || v === undefined ? null : typeof v === 'object' ? JSON.stringify(v) : String(v));
+        // Array JSON ke parameter array Postgres (mis. bigint[]) seperti PostgREST; objek lain sebagai JSON
+        values.push(v === null || v === undefined ? null : Array.isArray(v) && /\[\]$/.test(inp.type) ? v
+          : typeof v === 'object' ? JSON.stringify(v) : String(v));
         parts.push(`${ident(inp.name)} => $${values.length}::${inp.type}`);
       }
       for (const k of Object.keys(args)) if (!info.inputs.some((i) => i.name === k)) throw new HttpError(400, `Argumen tidak dikenal: ${k}`);
@@ -319,11 +321,15 @@ function createServer({ pool, jwtSecret, anonKey, anthropicFactory, log = () => 
     [/https:\/\/cdn\.jsdelivr\.net\/npm\/@supabase\/supabase-js@[\d.]+\/dist\/umd\/supabase\.js/g, '/_vendor/supabase.js'],
     [/https:\/\/cdn\.jsdelivr\.net\/npm\/xlsx@[\d.]+\/dist\/xlsx\.full\.min\.js/g, '/_vendor/xlsx.full.min.js'],
     [/https:\/\/cdn\.jsdelivr\.net\/npm\/xlsx-js-style@[\d.]+\/dist\/xlsx\.min\.js/g, '/_vendor/xlsx-js-style.min.js'],
+    [/https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@[\d.]+\/build\/pdf\.min\.js/g, '/_vendor/pdf.min.js'],
+    [/https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@[\d.]+\/build\/pdf\.worker\.min\.js/g, '/_vendor/pdf.worker.min.js'],
   ];
   const VENDOR = {
     '/_vendor/supabase.js': require.resolve('@supabase/supabase-js/dist/umd/supabase.js'),
     '/_vendor/xlsx.full.min.js': path.join(path.dirname(require.resolve('xlsx/package.json')), 'dist/xlsx.full.min.js'),
     '/_vendor/xlsx-js-style.min.js': path.join(path.dirname(require.resolve('xlsx-js-style/package.json')), 'dist/xlsx.min.js'),
+    '/_vendor/pdf.min.js': path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'build/pdf.min.js'),
+    '/_vendor/pdf.worker.min.js': path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'build/pdf.worker.min.js'),
   };
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 

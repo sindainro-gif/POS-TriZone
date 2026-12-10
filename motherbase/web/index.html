@@ -22,10 +22,14 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <!-- Excel berwarna (mis. angka merah di laporan): dimuat hanya saat dibutuhkan -->
   <link rel="prefetch" id="xlsxGaya" href="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.min.js" as="script">
+  <!-- Pembaca PDF (e-statement BTN di Keuangan → Bank): dimuat hanya saat file PDF dipilih -->
+  <meta name="mb-pdfjs" content="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js">
+  <meta name="mb-pdfjs-worker" content="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js">
   <script src="lib/accurate.js"></script>
   <script src="lib/import-barang.js"></script>
   <script src="lib/opname-kantor.js"></script>
   <script src="lib/keuangan.js"></script>
+  <script src="lib/bank.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
