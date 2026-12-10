@@ -879,6 +879,31 @@ function fileAccurate() {
     await shot('06-master-barang');
     ok('master barang: satuan masuk pilihan Coly / Biji (Biji → isi 1 dikunci), ubah harga jual, markup 7% (owner)');
 
+    // Harga HOUSEWARE per toko: owner mengisi dua toko, ringkasan muncul, dikosongkan = kembali harga master
+    await page.click('#brHargaToko');
+    await page.waitForSelector('.htHarga[data-kode="PAM"]');
+    const urutModal = await page.$$eval('.htHarga', (i) => i.map((x) => x.dataset.kode));
+    assert.ok(urutModal.indexOf('KRP') < urutModal.indexOf('PAM') && urutModal.indexOf('BKS') < urutModal.indexOf('DPK'), urutModal.join(','));
+    await page.fill('.htHarga[data-kode="PAM"]', '5000');
+    await page.fill('.htHarga[data-kode="BKS"]', '5000');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select string_agg(kode_toko || ':' || kategori || ':' || harga::int, ',' order by kode_toko) as a from harga_kategori_toko", ['BKS:HOUSEWARE:5000,PAM:HOUSEWARE:5000']);
+    await page.waitForFunction(() => /HOUSEWARE Rp\s5\.000 di Bekasi, Pamulang/.test(document.querySelector('#brJumlah')?.textContent || ''));
+    await shot('06c-harga-per-toko');
+    await page.click('#brHargaToko');
+    await page.waitForSelector('.htHarga[data-kode="PAM"]');
+    assert.deepStrictEqual([await page.inputValue('.htHarga[data-kode="PAM"]'), await page.inputValue('.htHarga[data-kode="KRP"]')], ['5000', '']);
+    await page.fill('.htHarga[data-kode="BKS"]', '');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select string_agg(kode_toko || ':' || coalesce(harga::int::text, 'master'), ',' order by kode_toko) as a from harga_kategori_toko", ['BKS:master,PAM:5000']);
+    await page.waitForFunction(() => /HOUSEWARE Rp\s5\.000 di Pamulang$/.test(document.querySelector('#brJumlah')?.textContent || ''));
+    await page.click('#brHargaToko');
+    await page.waitForSelector('.htHarga[data-kode="PAM"]');
+    await page.fill('.htHarga[data-kode="PAM"]', '');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select count(*)::int as n from harga_kategori_toko where harga is not null", [0]);
+    ok('harga HOUSEWARE per toko (owner): urut toko, simpan dua toko, ringkasan di Master Barang, dikosongkan = harga master');
+
     // Import Excel: unduh master → ubah di "Excel" → import → pratinjau → simpan
     await page.click('#brImport');
     await page.waitForSelector('#imFile');

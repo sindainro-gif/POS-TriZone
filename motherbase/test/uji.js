@@ -85,7 +85,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -959,6 +959,57 @@ function fileAccurate() {
   assert.throws(() => q(`set role anon; select public.opname_dibatalkan(${lit({ kode_toko: 'TRP', kunci: 'salah', hasil: [{ id: idOpk }] })})`), /kunci toko salah/);
   assert.throws(() => sebagai(ADMIN, `select public.opname_dibatalkan(${lit({ kode_toko: 'TRP', kunci, hasil: [] })})`), /permission denied/);
   ok('batal opname kantor yang sudah diterapkan: hanya owner & admin, menunggu toko (bisa diurungkan), toko membalik selisih, review OP pembalik otomatis, stok seharusnya = Trizone, tidak dobel, hak akses');
+
+  // ---------------------------------------------------------------- Harga per toko (satu harga untuk satu kategori)
+  const KAT = q("select upper(btrim(kategori)) from produk where sku = 'UJ-KESET'");
+  const skuLain = q(`select sku from produk where barcode is not null and harga_jual_konsumen is not null and upper(btrim(coalesce(kategori, ''))) <> '${KAT}' order by sku limit 1`);
+  assert.ok(KAT && skuLain && T.getProduct(skuLain), `${KAT} / ${skuLain}`);
+  const masterHarga = (sku) => Number(q(`select harga_jual_konsumen from produk where sku = '${sku}'`));
+  const skuKat = q(`select string_agg(sku, ',' order by sku) from produk where barcode is not null and harga_jual_konsumen is not null and upper(btrim(kategori)) = '${KAT}'`).split(',');
+  const kunciMlg = q(`select public.buat_kunci_toko('MLG')`);
+  const ambilMs = (kode, k, sejak = null) => JSON.parse(q(`set role anon; select public.ambil_master(${lit({ kode_toko: kode, kunci: k, sejak })})`));
+  const aturHt = (uid, baris) => sebagai(uid, `select public.atur_harga_kategori_toko(${lit(baris)})`);
+  const hargaDi = (r, sku) => Number(r.produk.find((x) => x.sku === sku).unit_price);
+  // Hanya owner & admin kantor
+  for (const uid of [PURCH, PTRP, STRP]) assert.throws(() => aturHt(uid, [{ kode_toko: 'TRP', kategori: KAT, harga: 5000 }]), /hanya owner dan admin kantor/);
+  assert.throws(() => q(`set role anon; select public.atur_harga_kategori_toko(${lit([])})`), /permission denied/);
+  for (const [b, pesan] of [[{ kode_toko: 'TRP', kategori: KAT, harga: -1 }, /tidak minus/], [{ kode_toko: 'TRP', kategori: KAT, harga: 4999.5 }, /bilangan bulat/],
+    [{ kode_toko: 'TRP', kategori: KAT, harga: 'lima ribu' }, /tidak terbaca/], [{ kode_toko: 'XXX', kategori: KAT, harga: 5000 }, /tidak ditemukan/],
+    [{ kode_toko: 'TRP', kategori: ' ', harga: 5000 }, /Kategori wajib/]]) assert.throws(() => aturHt(ADMIN, [b]), pesan, JSON.stringify(b));
+  // Atur TRP: kategori ini 5.000 (huruf kecil & spasi dirapikan); simpan ulang tanpa beda = 0 perubahan
+  await mb.ambilMaster(); // toko sudah sinkron sebelum aturan dibuat
+  const sebelumAtur = ambilMs('TRP', kunci).server_at;
+  assert.strictEqual(aturHt(ADMIN, [{ kode_toko: 'trp', kategori: ` ${KAT.toLowerCase()} `, harga: '5000' }]), '1');
+  assert.strictEqual(aturHt(OWNER, [{ kode_toko: 'TRP', kategori: KAT, harga: 5000 }]), '0');
+  assert.deepStrictEqual(q("select kode_toko || '|' || kategori || '|' || harga || '|' || diubah_oleh_nama from harga_kategori_toko").split('|'), ['TRP', KAT, '5000.00', 'Admin']);
+  assert.strictEqual(sebagai(PTRP, 'select count(*) from harga_kategori_toko'), '0'); // pemilik toko tidak melihat aturan
+  // ambil_master: toko itu 5.000 untuk kategori ini, kategori skuLain & toko skuLain tetap harga master
+  const penuhTrp = ambilMs('TRP', kunci);
+  assert.ok(skuKat.every((s) => hargaDi(penuhTrp, s) === 5000), 'semua barang kategori 5.000');
+  assert.strictEqual(hargaDi(penuhTrp, skuLain), masterHarga(skuLain));
+  assert.strictEqual(hargaDi(ambilMs('MLG', kunciMlg), 'UJ-KESET'), masterHarga('UJ-KESET'));
+  // Toko yang sudah sinkron: barang kategori itu dikirim ulang (karena aturannya berubah), barang lain tidak
+  assert.deepStrictEqual(ambilMs('TRP', kunci, sebelumAtur).produk.map((x) => x.sku).sort(), [...skuKat].sort());
+  assert.strictEqual(ambilMs('MLG', kunciMlg, sebelumAtur).produk.length, 0);
+  const hrgLain = T.getProduct(skuLain).unit_price;
+  const mH = await mb.ambilMaster();
+  assert.strictEqual(mH.jumlah, skuKat.length);
+  assert.strictEqual(T.getProduct('UJ-KESET').unit_price, 5000);
+  assert.strictEqual(T.getProduct(skuLain).unit_price, hrgLain);
+  assert.strictEqual((await mb.ambilMaster()).jumlah, 0); // tidak dikirim ulang lagi
+  // Ubah harga master barang ini: toko itu tetap 5.000
+  q(`update produk set harga_jual_konsumen = harga_jual_konsumen + 500 where sku = 'UJ-KESET'`);
+  assert.strictEqual(hargaDi(ambilMs('TRP', kunci), 'UJ-KESET'), 5000);
+  assert.strictEqual(hargaDi(ambilMs('MLG', kunciMlg), 'UJ-KESET'), masterHarga('UJ-KESET'));
+  await mb.ambilMaster();
+  assert.strictEqual(T.getProduct('UJ-KESET').unit_price, 5000);
+  // Dikosongkan = kembali ke harga master, ikut terkirim ulang ke toko
+  assert.strictEqual(aturHt(OWNER, [{ kode_toko: 'TRP', kategori: KAT, harga: '' }]), '1');
+  assert.strictEqual(q(`select count(*) from harga_kategori_toko where harga is null`), '1');
+  const mKembali = await mb.ambilMaster();
+  assert.strictEqual(mKembali.jumlah, skuKat.length);
+  assert.strictEqual(T.getProduct('UJ-KESET').unit_price, masterHarga('UJ-KESET'));
+  ok('harga per toko: satu harga untuk satu kategori di toko itu (toko & kategori lain tetap harga master), dikirim ulang ke toko yang sudah sinkron hanya saat aturan berubah, dikosongkan = harga master, hanya owner & admin kantor, isian salah ditolak');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

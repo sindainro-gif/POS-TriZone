@@ -1978,7 +1978,7 @@ async function detailSj(sj) {
 // ---------------------------------------------------------------- Master barang
 // Master Barang: tab di menu Stok & Barang (dalamTab) — judul halaman tidak digambar ulang, tombol di atas kartu
 async function hBarang(el, { dalamTab = false } = {}) {
-  const tombol = `<button class="btn" id="brImport">Import Excel…</button><button class="btn" id="brIsi">Isi dari toko…</button><button class="btn" id="brHarga">Catat harga beli…</button>${isOwner() ? '<button class="btn" id="brMarkup">Markup…</button>' : ''}<button class="btn primary" id="brTambah">+ Barang</button>`;
+  const tombol = `<button class="btn" id="brImport">Import Excel…</button><button class="btn" id="brIsi">Isi dari toko…</button><button class="btn" id="brHarga">Catat harga beli…</button>${bolehHargaToko() ? '<button class="btn" id="brHargaToko">Harga per toko…</button>' : ''}${isOwner() ? '<button class="btn" id="brMarkup">Markup…</button>' : ''}<button class="btn primary" id="brTambah">+ Barang</button>`;
   const ket = 'Kode, barcode, harga jual, dan satuan yang dipakai semua toko. Toko dengan daftar barang terkunci mengambilnya otomatis setiap buka shift.';
   el.innerHTML = `${dalamTab ? `<div class="row" style="flex-wrap:wrap;justify-content:space-between;margin-bottom:12px"><span class="muted small" style="max-width:520px">${ket}</span><div class="row" style="flex-wrap:wrap">${tombol}</div></div>`
     : head('Master Barang', ket, tombol)}
@@ -1986,6 +1986,10 @@ async function hBarang(el, { dalamTab = false } = {}) {
     <span class="muted small" id="brJumlah"></span></div><div id="brIsiTabel"></div></div>`;
   const markupRow = await q(sb.from('pengaturan').select('nilai').eq('kunci', 'markup_jual_ke_toko'));
   const markup = markupRow.length ? Number(markupRow[0].nilai) : null;
+  // Harga per toko (satu harga untuk semua barang satu kategori di toko itu); kosong bila migrasi belum dipasang
+  const [hargaToko, tokoUrut] = await Promise.all([
+    q(sb.from('harga_kategori_toko').select('kode_toko,kategori,harga').not('harga', 'is', null)).catch(() => []),
+    q(sb.from('toko').select('kode,nama,aktif,urutan').order('urutan').order('kode')).catch(() => S.toko)]);
   let rows = [];
 
   async function muat() {
@@ -1996,7 +2000,7 @@ async function hBarang(el, { dalamTab = false } = {}) {
     if (cari && !produk.length && /^[A-Za-z0-9-]+$/.test(cari)) produk = await q(sb.from('produk').select('*').ilike('nama', `%${cari}%`).order('nama').limit(1000));
     const h = Object.fromEntries(harga.map((x) => [x.sku, x]));
     rows = produk.map((p) => ({ ...p, ...(h[p.sku] || {}) }));
-    $('#brJumlah', el).textContent = `${num(rows.length)} barang${markup !== null ? ` · markup ke toko ${num(markup * 100, 1)}%` : ''}`;
+    $('#brJumlah', el).textContent = `${num(rows.length)} barang${markup !== null ? ` · markup ke toko ${num(markup * 100, 1)}%` : ''}${ringkasHargaToko(hargaToko, tokoUrut).map((x) => ` · ${x}`).join('')}`;
     const box = $('#brIsiTabel', el);
     box.innerHTML = tabel([{ k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama', fmt: (v, r) => `${esc(v)}${r.aktif ? '' : ' <span class="pill">nonaktif</span>'}` },
       { k: 'barcode', judul: 'Barcode', fmt: (v) => `<span class="mono small">${esc(v || '-')}</span>` },
@@ -2017,7 +2021,10 @@ async function hBarang(el, { dalamTab = false } = {}) {
           <label class="f">Barcode<input id="fBarcode" value="${esc(p.barcode || '')}" required></label></div>
         <label class="f">Nama barang<input id="fNama" value="${esc(p.nama || '')}" required></label>
         <div class="grid g2"><label class="f">Merk<input id="fMerk" value="${esc(p.merk || '')}"></label><label class="f">Kategori<input id="fKat" value="${esc(p.kategori || '')}"></label></div>
-        <div class="grid g2"><label class="f">Harga jual di toko (Rp)<input id="fHarga" type="number" min="0" step="100" value="${esc(p.harga_jual_konsumen ?? '')}" required></label>
+        <div class="grid g2"><label class="f">Harga jual di toko (Rp)<input id="fHarga" type="number" min="0" step="100" value="${esc(p.harga_jual_konsumen ?? '')}" required>${(() => {
+          const khusus = ringkasHargaToko(hargaToko.filter((h) => h.kategori === String(p.kategori || '').trim().toUpperCase()), tokoUrut);
+          return khusus.length ? `<span class="muted small">Harga per toko: ${esc(khusus.join('; '))}</span>` : '';
+        })()}</label>
           <label class="f">Status<select id="fAktif"><option value="1" ${p.aktif ? 'selected' : ''}>Aktif</option><option value="0" ${p.aktif ? '' : 'selected'}>Nonaktif</option></select></label></div>
         <div class="grid g2"><label class="f">Satuan masuk (kiriman kantor ke toko)<select id="fSatuan">
             <option value="Coly" ${biji ? '' : 'selected'}>Coly</option><option value="Biji" ${biji ? 'selected' : ''}>Biji</option></select></label>
@@ -2066,6 +2073,7 @@ async function hBarang(el, { dalamTab = false } = {}) {
       tutup(); toast('Harga beli disimpan. Harga jual ke toko ikut diperbarui.'); muat();
     } }],
   }));
+  if ($('#brHargaToko', el)) $('#brHargaToko', el).addEventListener('click', () => formHargaToko(tokoUrut).catch((e) => toast(pesanError(e), 'bad')));
   if ($('#brMarkup', el)) {
     $('#brMarkup', el).addEventListener('click', () => modal({
       judul: 'Markup harga jual ke toko',
@@ -2080,6 +2088,62 @@ async function hBarang(el, { dalamTab = false } = {}) {
     }));
   }
   await muat();
+}
+
+// ---------------------------------------------------------------- Harga per toko
+// Satu harga untuk semua barang satu kategori di toko tertentu (mis. HOUSEWARE Rp 5.000 di beberapa cabang).
+// Toko tanpa harga khusus memakai harga di master. Disimpan lewat RPC atur_harga_kategori_toko (owner & admin kantor).
+const KATEGORI_HARGA_TOKO = 'HOUSEWARE';
+const bolehHargaToko = () => ['owner', 'admin_kantor'].includes(peran());
+
+// [{ kode_toko, kategori, harga }] → ['HOUSEWARE Rp 5.000 di Pamulang, Bekasi', …] (urut toko seperti di menu)
+function ringkasHargaToko(aturan, tokoUrut = S.toko) {
+  const urut = (k) => { const i = tokoUrut.findIndex((t) => t.kode === k); return i < 0 ? 999 : i; };
+  const grup = new Map();
+  for (const a of aturan.filter((x) => x.harga !== null && x.harga !== undefined)) {
+    const kunci = `${a.kategori}|${Number(a.harga)}`;
+    if (!grup.has(kunci)) grup.set(kunci, { kategori: a.kategori, harga: Number(a.harga), toko: [] });
+    grup.get(kunci).toko.push(a.kode_toko);
+  }
+  return [...grup.values()].sort((a, b) => a.kategori.localeCompare(b.kategori) || a.harga - b.harga)
+    .map((g) => `${g.kategori} ${rp(g.harga)} di ${g.toko.sort((a, b) => urut(a) - urut(b)).map(namaToko).join(', ')}`);
+}
+
+async function formHargaToko(tokoUrut = S.toko) {
+  const KAT = KATEGORI_HARGA_TOKO;
+  const [aturan, termurah, termahal] = await Promise.all([
+    q(sb.from('harga_kategori_toko').select('kode_toko,harga').eq('kategori', KAT)),
+    q(sb.from('produk').select('harga_jual_konsumen').ilike('kategori', KAT).not('harga_jual_konsumen', 'is', null).order('harga_jual_konsumen').limit(1)),
+    q(sb.from('produk').select('harga_jual_konsumen').ilike('kategori', KAT).not('harga_jual_konsumen', 'is', null).order('harga_jual_konsumen', { ascending: false }).limit(1)),
+  ]);
+  const lama = Object.fromEntries(aturan.map((a) => [a.kode_toko, a.harga === null ? '' : String(Number(a.harga))]));
+  const lo = termurah.length ? Number(termurah[0].harga_jual_konsumen) : null;
+  const hi = termahal.length ? Number(termahal[0].harga_jual_konsumen) : null;
+  const master = lo === null ? 'harga di master' : lo === hi ? `harga master ${rp(lo)}` : `harga master ${rp(lo)} – ${rp(hi)}`;
+  const contoh = lo !== null && lo === hi ? num(lo) : 'master';
+  const toko = tokoUrut.filter((t) => t.aktif !== false);
+  modal({
+    judul: `Harga ${KAT} per toko`,
+    isi: `<p style="margin-top:0">Semua barang <b>${esc(KAT)}</b> di toko itu dijual dengan harga ini. Kosongkan untuk memakai ${esc(master)}.
+        Barang kategori lain (mis. SPECIAL) tidak berubah.</p>
+      <table class="tbl"><thead><tr><th>Toko</th><th class="num">Harga ${esc(KAT)} (Rp)</th></tr></thead><tbody>
+      ${toko.map((t) => `<tr><td>${esc(t.nama)} <span class="muted small mono">${esc(t.kode)}</span></td>
+        <td class="num"><input class="htHarga" data-kode="${esc(t.kode)}" type="number" min="0" step="100" inputmode="numeric" placeholder="${esc(contoh)}"
+          value="${esc(lama[t.kode] || '')}" aria-label="Harga ${esc(KAT)} ${esc(t.nama)}" style="width:120px;text-align:right"></td></tr>`).join('')}
+      </tbody></table>
+      <p class="muted small" style="margin-bottom:0">Toko menerima harga baru saat mengambil daftar barang dari kantor (setiap buka shift). Toko yang belum tersambung menerimanya saat pertama tersambung.</p>`,
+    aksi: [{ label: 'Batal' }, { label: 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+      const ubah = [];
+      for (const inp of m.querySelectorAll('.htHarga')) {
+        const v = inp.value.trim();
+        if (v !== '' && !(Number(v) >= 0 && Number.isInteger(Number(v)))) throw new Error(`Harga ${namaToko(inp.dataset.kode)} harus angka bulat.`);
+        if (v !== (lama[inp.dataset.kode] || '')) ubah.push({ kode_toko: inp.dataset.kode, kategori: KAT, harga: v === '' ? null : Number(v) });
+      }
+      if (!ubah.length) { tutup(); return; }
+      await rpc('atur_harga_kategori_toko', { p: ubah });
+      tutup(); toast(`Harga ${KAT} disimpan untuk ${num(ubah.length)} toko. Toko menerimanya saat buka shift berikutnya.`); route();
+    } }],
+  });
 }
 
 // Import master barang dari Excel: baca file di browser → pratinjau (import_produk tanpa simpan) → simpan.
