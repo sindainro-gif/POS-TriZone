@@ -195,7 +195,8 @@
         <div><h1>Retur Barang</h1><p>Catat barang yang dikembalikan ke supplier. Stok asal langsung berkurang.</p></div>
       </header>
       <div class="card">
-        <h2>Dokumen Retur Baru</h2>
+        <h2 id="rtFormTitle">Dokumen Retur Baru</h2>
+        <div id="rtEditNote" class="alert warn hidden" style="margin-bottom:10px"></div>
         <div class="row-3">
           <div class="field"><label>Ambil dari</label><select id="rtFrom"></select></div>
           <div class="field"><label>Supplier</label><input id="rtSupplier" maxlength="100" list="rtSupplierList" autocomplete="off" placeholder="Nama supplier (opsional)"><datalist id="rtSupplierList"></datalist></div>
@@ -245,7 +246,7 @@
       </div>
       <div class="card">
         <h2>Catatan Barang Stok Tidak Cukup</h2>
-        <p class="muted small">Barang yang tetap diretur walau stok asalnya tidak cukup. Stoknya menjadi minus: periksa fisik / lakukan stok opname untuk barang-barang ini. Retur yang dibatalkan tidak ikut.</p>
+        <p class="muted small">Barang yang tetap diretur walau stok asalnya tidak cukup. Stoknya menjadi minus: periksa fisik / lakukan stok opname untuk barang-barang ini. Retur yang dihapus / diubah tidak ikut.</p>
         <div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Waktu</th><th>No. Retur</th><th>Dari</th><th>Kode Item</th><th>Barang</th><th class="r">Stok Sebelum</th><th class="r">Diretur</th><th class="r">Kurang</th></tr></thead>
           <tbody id="rtShorts"></tbody>

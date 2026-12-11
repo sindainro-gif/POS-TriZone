@@ -258,6 +258,71 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     throwsMsg(() => s.markReturnShipped({ id: r4.id, shipped: true }), /sudah dibatalkan/);
     assert.ok(!s.mbBatch({ force: true }).snapshot.retur_dikirim.some((x) => x.no_dokumen === r4.doc_no || x.no_dokumen === mt.doc_no));
   });
+  await t('retur barang: ubah & hapus dengan PIN selama barang belum dikirim (tanpa batas hari)', async () => {
+    const d4 = await Database.open(null);
+    const s = createServices(d4, { encrypt: (x) => `enc:${x}`, decrypt: (x) => (String(x).startsWith('enc:') ? String(x).slice(4) : '') });
+    s.importRows([{ Barcode: '7880000000051', SKU: 'RU-A', Nama_Barang: 'Ubah Uji A', Harga_Jual: 1000, Rasio_Isi_Dus: 12, Stok_Awal_Gudang: 50, Stok_Awal_BS: 10 },
+      { Barcode: '7880000000052', SKU: 'RU-B', Nama_Barang: 'Ubah Uji B', Harga_Jual: 1000, Stok_Awal_BS: 4 }]);
+    s.saveUser({ name: 'Bos', role: 'admin', pin: '111111', active: true });
+    s.saveUser({ name: 'Budi', role: 'gudang', pin: '333333', active: true });
+    s.setVoidPin({ pin: '765432' });
+    const st = (sku) => { const p = s.getProduct(sku); return [p.warehouse_stock, p.damaged_stock]; };
+    const r1 = s.createReturnDoc({ from_zone: 'damaged', supplier_name: 'PT Lama', ref_no: 'TK-1', reason: 'Rusak', items: [{ sku: 'RU-A', qty: 8 }] });
+    assert.deepStrictEqual(st('RU-A'), [50, 2]);
+    const edit = (extra) => s.editReturnDoc({ id: r1.id, from_zone: 'damaged', supplier_name: 'PT Baru', ref_no: 'TK-2', reason: 'Cacat',
+      items: [{ sku: 'RU-A', qty: 10 }, { sku: 'RU-B', qty: 6 }], approver_pin: '765432', requested_by: 'Budi', ...extra });
+    // PIN gudang / kosong ditolak, isi salah ditolak; data tidak berubah
+    throwsMsg(() => edit({ approver_pin: '333333' }), /PIN Admin \/ PIN Pembatalan salah/);
+    throwsMsg(() => edit({ approver_pin: '' }), /PIN/);
+    throwsMsg(() => edit({ items: [] }), /minimal satu barang/);
+    throwsMsg(() => edit({ from_zone: 'floor' }), /Gudang BS atau Gudang Utama/);
+    assert.deepStrictEqual([st('RU-A'), st('RU-B'), !!s.getTransferDoc({ id: r1.id }).cancelled_at], [[50, 2], [0, 4], false]);
+    // Ubah: retur lama ditandai "Diubah menjadi RB-…" (stoknya kembali), retur baru mengurangi stok sesuai isi baru
+    const r2 = edit();
+    assert.notStrictEqual(r2.doc_no, r1.doc_no);
+    assert.deepStrictEqual([r2.replaces_doc, r2.supplier_name, r2.ref_no, r2.reason, r2.approved_by], [r1.doc_no, 'PT Baru', 'TK-2', 'Cacat', 'Kepala Toko (PIN Pembatalan)']);
+    assert.deepStrictEqual(r2.items.map((i) => [i.sku, i.qty]), [['RU-A', 10], ['RU-B', 6]]);
+    assert.deepStrictEqual([st('RU-A'), st('RU-B')], [[50, 0], [0, -2]]);
+    // Stok tidak cukup dihitung setelah stok retur lama dikembalikan: RU-A 10 dari 10 cukup, RU-B 6 dari 4 kurang 2
+    assert.deepStrictEqual(r2.short.map((x) => [x.sku, x.stock, x.qty, x.short]), [['RU-B', 4, 6, 2]]);
+    const old = s.getTransferDoc({ id: r1.id });
+    assert.deepStrictEqual([old.cancel_reason, old.cancelled_by, old.cancel_approved_by], [`Diubah menjadi ${r2.doc_no}`, 'Budi', 'Kepala Toko (PIN Pembatalan)']);
+    assert.match(old.cancel_block, new RegExp(`sudah diubah menjadi ${r2.doc_no}`));
+    throwsMsg(() => edit(), /sudah diubah menjadi/);
+    assert.deepStrictEqual(s.listReturnShorts().map((x) => [x.doc_no, x.sku]), [[r2.doc_no, 'RU-B']]);
+    // Pindah asal ke Gudang Utama (Coly): BS kembali, gudang berkurang
+    const r3 = s.editReturnDoc({ id: r2.id, from_zone: 'warehouse', items: [{ sku: 'RU-A', qty: 24, pack_type: 'Coly', pack_qty: 2 }], approver_pin: '111111', requested_by: 'Bos' });
+    assert.deepStrictEqual([st('RU-A'), st('RU-B'), r3.approved_by, r3.replaces_doc, r3.short], [[26, 10], [0, 4], 'Bos', r2.doc_no, []]);
+    assert.deepStrictEqual(r3.items.map((i) => [i.pack_type, i.pack_qty, i.qty]), [['Coly', 2, 24]]);
+    assert.deepStrictEqual(s.listReturnShorts(), []);
+    // Kantor: retur lama batal (snapshot), retur baru terkirim dengan "Pengganti RB-…" di alasan
+    const b = s.mbBatch({ force: true });
+    assert.deepStrictEqual(b.snapshot.dokumen_batal.map((x) => [x.no_dokumen, x.cancel_reason]), [[r1.doc_no, `Diubah menjadi ${r2.doc_no}`], [r2.doc_no, `Diubah menjadi ${r3.doc_no}`]]);
+    assert.match(b.dokumen.transfers.find((x) => x.doc_no === r3.doc_no).reason, new RegExp(`^Pengganti ${r2.doc_no}$`));
+    assert.match(b.dokumen.transfers.find((x) => x.doc_no === r2.doc_no).reason, new RegExp(`^Supplier: PT Baru · Tag karung: TK-2 · Pengganti ${r1.doc_no} · Cacat$`));
+    assert.deepStrictEqual(b.snapshot.retur_dikirim.map((x) => x.no_dokumen), [r3.doc_no]);
+    // Sudah dikirim → tidak bisa diubah / dihapus; setelah tanda dikirim dibatalkan (PIN) bisa lagi
+    s.markReturnShipped({ id: r3.id, shipped: true, by: 'Budi' });
+    throwsMsg(() => s.editReturnDoc({ id: r3.id, from_zone: 'warehouse', items: [{ sku: 'RU-A', qty: 1 }], approver_pin: '111111' }), /sudah dimuat \/ dikirim/);
+    throwsMsg(() => s.cancelTransferDoc({ id: r3.id, reason: 'salah', approver_pin: '111111' }), /sudah dimuat \/ dikirim/);
+    s.markReturnShipped({ id: r3.id, shipped: false, approver_pin: '111111' });
+    // Retur lebih dari 7 hari tetap bisa dihapus selama belum dikirim; stok kembali
+    d4.tx(() => d4.run("UPDATE stock_transfer_docs SET created_at = '2020-01-01 10:00:00' WHERE id = ?", [r3.id]));
+    assert.strictEqual(s.getTransferDoc({ id: r3.id }).cancel_block, null);
+    const del = s.cancelTransferDoc({ id: r3.id, reason: 'Tidak jadi retur', approver_pin: '765432', requested_by: 'Budi' });
+    assert.deepStrictEqual([!!del.cancelled_at, st('RU-A')], [true, [50, 10]]);
+    assert.match(del.cancel_block, /sudah dihapus/);
+    throwsMsg(() => s.editReturnDoc({ id: r3.id, from_zone: 'warehouse', items: [{ sku: 'RU-A', qty: 1 }], approver_pin: '111111' }), /sudah dihapus/);
+    // Mutasi biasa tetap 7 hari dan tidak bisa diubah lewat retur
+    const mt = s.createTransferDoc({ from_zone: 'warehouse', to_zone: 'floor', items: [{ sku: 'RU-A', qty: 1 }] });
+    throwsMsg(() => s.editReturnDoc({ id: mt.id, from_zone: 'warehouse', items: [{ sku: 'RU-A', qty: 1 }], approver_pin: '111111' }), /Dokumen retur tidak ditemukan/);
+    d4.tx(() => d4.run("UPDATE stock_transfer_docs SET created_at = '2020-01-01 10:00:00' WHERE id = ?", [mt.id]));
+    assert.match(s.getTransferDoc({ id: mt.id }).cancel_block, /7 hari terakhir/);
+    // PDF: keterangan retur pengganti & tanda diganti
+    const { returnDocHtml } = require('../src/reports');
+    assert.match(returnDocHtml({ doc: s.getTransferDoc({ id: r2.id }) }), new RegExp(`Pengganti retur</span><b>${r1.doc_no}`));
+    assert.match(returnDocHtml({ doc: s.getTransferDoc({ id: r1.id }) }), /DIGANTI — retur ini tidak berlaku/);
+  });
 
   await t('batal mutasi & penerimaan: PIN Admin / Pembatalan, stok dikembalikan (boleh minus), 7 hari, dokumen otomatis ditolak', async () => {
     const d2 = await Database.open(null);

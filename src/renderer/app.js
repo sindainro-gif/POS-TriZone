@@ -14,17 +14,17 @@ const setMoney = (input, n) => { input.value = n ? Number(n).toLocaleString('id-
 
 // Batal dokumen (mutasi / penerimaan): alasan + PIN Admin / PIN Pembatalan. Stok dikembalikan (boleh minus),
 // dokumen tetap di riwayat bertanda Dibatalkan. submit(reason, pin) → Promise.
-function openDocCancelForm({ title, okLabel, changes, submit }) {
+function openDocCancelForm({ title, okLabel, changes, submit, note, reasonLabel = 'Alasan pembatalan' }) {
   modal({
     title,
     wide: true,
-    body: `<div class="alert warn" style="margin-bottom:10px">Dokumen tidak dihapus: tetap ada di riwayat dengan tanda <b>Dibatalkan</b>.
-        Stok dikembalikan seperti sebelum dokumen dibuat (boleh menjadi <b>minus</b> bila barangnya sudah terpakai).
+    body: `<div class="alert warn" style="margin-bottom:10px">${note || `Dokumen tidak dihapus: tetap ada di riwayat dengan tanda <b>Dibatalkan</b>.
+        Stok dikembalikan seperti sebelum dokumen dibuat (boleh menjadi <b>minus</b> bila barangnya sudah terpakai).`}
         Perlu persetujuan <b>PIN Admin</b> atau <b>PIN Pembatalan</b> (kepala toko).</div>
       <div class="tbl-wrap" style="max-height:220px"><table class="tbl"><thead><tr><th>Barang</th><th>Perubahan stok</th></tr></thead><tbody>
         ${changes.map((c) => `<tr><td>${esc(c.name)}</td><td>${c.text}</td></tr>`).join('')}</tbody></table></div>
       <div class="row-2" style="margin-top:12px">
-        <div class="field"><label>Alasan pembatalan *</label><input id="dcReason" maxlength="200" placeholder="Contoh: salah input jumlah / salah barang"></div>
+        <div class="field"><label>${esc(reasonLabel)} *</label><input id="dcReason" maxlength="200" placeholder="Contoh: salah input jumlah / salah barang"></div>
         <div class="field"><label>PIN Admin / PIN Pembatalan *</label><input id="dcPin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></div>
       </div>`,
     actions: [
@@ -1317,9 +1317,11 @@ views.transfers = (() => {
 
 // ================================================================ 2b. RETUR BARANG (ke supplier)
 // Menu sendiri, dipisah dari Mutasi. Tersimpan sebagai dokumen RB-... ke zona Supplier (kantor membacanya sebagai
-// retur toko). Detail & batal (PIN Admin / PIN Pembatalan) memakai perintah dokumen mutasi.
+// retur toko). Detail & hapus (PIN Admin / PIN Pembatalan) memakai perintah dokumen mutasi.
+// Ubah retur (belum dikirim, PIN): form yang sama dalam mode ubah → retur lama diganti dokumen RB baru.
 views.returns = (() => {
   let picked = null;
+  let editing = null; // retur yang sedang diubah (data transfers:get) atau null = retur baru
   const items = []; // {product, qty, unit: 'Biji' | 'Coly'}
   const from = $('#rtFrom');
   const picker = $('#rtPicker');
@@ -1389,7 +1391,7 @@ views.returns = (() => {
   function render() {
     const col = ZONE_COL[from.value];
     $('#rtItems').innerHTML = items.length ? items.map((i, idx) => {
-      const avail = col ? i.product[col] : null;
+      const avail = col ? availOf(i.product) : null;
       const need = items.filter((x) => x.product.sku === i.product.sku).reduce((s, x) => s + pieces(x), 0);
       const short = avail !== null && avail < need;
       return `<tr data-i="${idx}">
@@ -1412,11 +1414,18 @@ views.returns = (() => {
     const col = ZONE_COL[from.value];
     const out = new Map();
     for (const i of items) {
-      const o = out.get(i.product.sku) || { name: i.product.name, stock: Number(i.product[col]) || 0, qty: 0 };
+      const o = out.get(i.product.sku) || { name: i.product.name, stock: col ? availOf(i.product) : 0, qty: 0 };
       o.qty += pieces(i);
       out.set(i.product.sku, o);
     }
     return [...out.values()].filter((o) => o.stock < o.qty);
+  }
+  // Stok asal yang tersedia. Mode ubah: jumlah retur lama dari zona yang sama ikut dihitung (dikembalikan dulu saat disimpan).
+  function availOf(p) {
+    const col = ZONE_COL[from.value];
+    const back = editing && editing.from_zone === from.value
+      ? editing.items.filter((x) => x.sku === p.sku).reduce((s, x) => s + (Number(x.qty) || 0), 0) : 0;
+    return (Number(p[col]) || 0) + back;
   }
   from.addEventListener('change', render);
   $('#rtItems').addEventListener('click', (e) => {
@@ -1441,14 +1450,58 @@ views.returns = (() => {
     colyLabel(null);
     $('#rtRef').value = '';
     $('#rtReason').value = '';
+    if (editing) $('#rtSupplier').value = '';
+    setEditing(null);
     $('#rtPicked').innerHTML = HINT;
     render();
     picker.focus();
   }
   $('#rtReset').addEventListener('click', async () => {
+    if (editing) {
+      if (await confirmDialog('Batal Ubah', `Batal mengubah retur <b>${esc(editing.doc_no)}</b>? Retur tetap seperti semula.`, { okLabel: 'Ya, Batal Ubah' })) reset();
+      return;
+    }
     if (items.length && !(await confirmDialog('Batalkan Retur', 'Semua barang di list akan dihapus dari form.', { okLabel: 'Ya, Batalkan', danger: true }))) return;
     reset();
   });
+
+  // Mode ubah: judul, keterangan & tombol form berganti
+  function setEditing(d) {
+    editing = d;
+    $('#rtFormTitle').textContent = d ? `Ubah Retur ${d.doc_no}` : 'Dokumen Retur Baru';
+    $('#rtSubmit').textContent = d ? 'Simpan Perubahan' : 'Simpan Retur';
+    $('#rtReset').textContent = d ? 'Batal Ubah' : 'Batal';
+    const note = $('#rtEditNote');
+    note.classList.toggle('hidden', !d);
+    note.innerHTML = d ? `Mengubah retur <b>${esc(d.doc_no)}</b>${d.supplier_name ? ` (${esc(d.supplier_name)})` : ''} — barang belum dikirim.
+      Saat disimpan, retur lama diganti <b>dokumen retur baru (nomor baru)</b> dan perlu persetujuan <b>PIN Admin</b> atau <b>PIN Pembatalan</b>.` : '';
+  }
+  // Ubah retur (belum dikirim): isi retur dimuat ke form
+  async function startEdit(d) {
+    if (items.length && (!editing || editing.id !== d.id)
+      && !(await confirmDialog('Ubah Retur', `Barang yang sudah ada di form akan diganti isi retur <b>${esc(d.doc_no)}</b>.`, { okLabel: 'Lanjut Ubah' }))) return;
+    try {
+      const prods = await Promise.all(d.items.map((i) => api('products:get', { sku: i.sku })));
+      const miss = d.items.filter((_, k) => !prods[k]);
+      if (miss.length) { sound('err'); toast(`Barang ${miss.map((i) => i.name || i.sku).join(', ')} sudah tidak ada di daftar barang, retur ini tidak bisa diubah.`, 'err', 8000); return; }
+      reset();
+      d.items.forEach((i, k) => {
+        const p = prods[k];
+        const coly = i.pack_type === 'Coly' && Number(i.pack_qty) > 0 && Number(i.pack_qty) * ratioOf(p) === Number(i.qty);
+        items.push({ product: p, qty: coly ? Number(i.pack_qty) : Number(i.qty), unit: coly ? 'Coly' : 'Biji' });
+      });
+      if (![...from.options].some((o) => o.value === d.from_zone)) from.insertAdjacentHTML('beforeend', `<option value="${esc(d.from_zone)}">${esc(FROM_LABEL[d.from_zone] || state.meta.zones[d.from_zone] || d.from_zone)}</option>`);
+      from.value = d.from_zone;
+      $('#rtSupplier').value = d.supplier_name || '';
+      $('#rtRef').value = d.ref_no || '';
+      $('#rtReason').value = d.reason || '';
+      setEditing(d);
+      render();
+      $('#rtFormTitle').scrollIntoView({ block: 'start' });
+      picker.focus();
+      toast(`Retur ${d.doc_no} dimuat ke form. Ubah isinya lalu tekan Simpan Perubahan.`, 'ok', 5000);
+    } catch (e) { sound('err'); toast(e.message, 'err', 7000); }
+  }
 
   const REASONS = ['Cacat pabrik', 'Rusak / pecah', 'Kedaluwarsa', 'Salah kirim', 'Kelebihan kirim', 'Kemasan rusak'];
   $('#rtReasonChips').innerHTML = REASONS.map((r) => `<span class="chip">${esc(r)}</span>`).join('');
@@ -1462,26 +1515,69 @@ views.returns = (() => {
     const short = shortList();
     const shortHtml = short.length ? `<div class="alert warn" style="margin-top:10px"><b>Stok ${zone} tidak cukup untuk ${num(short.length)} barang</b> — tetap diretur,
         stoknya menjadi minus dan dicatat:<br>${short.map((s) => `${esc(s.name)}: stok ${num(s.stock)}, diretur ${num(s.qty)}`).join('<br>')}</div>` : '';
+    const payload = {
+      from_zone: from.value, supplier_name: supplier, ref_no: $('#rtRef').value, reason: $('#rtReason').value,
+      items: items.map((i) => (i.unit === 'Coly'
+        ? { sku: i.product.sku, qty: pieces(i), pack_type: 'Coly', pack_qty: i.qty } // qty dalam Biji; coly sebagai keterangan
+        : { sku: i.product.sku, qty: i.qty })),
+    };
+    const summary = `Retur dari <b>${zone}</b>${supplier ? ` ke <b>${esc(supplier)}</b>` : ' ke supplier'} berisi ${items.length} baris (${num(total)} Biji).`;
+    if (editing) { saveEdit(editing, payload, summary, shortHtml); return; }
     const ok = await confirmDialog('Simpan Retur', `Simpan retur dari <b>${zone}</b>${supplier ? ` ke <b>${esc(supplier)}</b>` : ' ke supplier'}
       berisi ${items.length} baris (${num(total)} Biji)? Stok ${zone} akan langsung berkurang.${shortHtml}`, { okLabel: short.length ? 'Tetap Simpan' : 'Simpan' });
     if (!ok) return;
     try {
-      const d = await api('returns:create', {
-        from_zone: from.value, supplier_name: supplier, ref_no: $('#rtRef').value, reason: $('#rtReason').value,
-        items: items.map((i) => (i.unit === 'Coly'
-          ? { sku: i.product.sku, qty: pieces(i), pack_type: 'Coly', pack_qty: i.qty } // qty dalam Biji; coly sebagai keterangan
-          : { sku: i.product.sku, qty: i.qty })),
-      });
+      const d = await api('returns:create', payload);
       toast(`Retur ${d.doc_no} tersimpan: ${num(d.line_count)} baris, ${num(d.total_qty)} Biji.`, 'ok');
-      if (d.short && d.short.length) toast(`${num(d.short.length)} barang stoknya tidak cukup — dicatat di Catatan Barang Stok Tidak Cukup.`, 'warn', 7000);
-      reset();
-      loadHistory();
-      loadSuppliers();
-      loadShorts();
-      if (await confirmDialog('Unduh PDF Surat Retur', `Retur <b>${esc(d.doc_no)}</b> tersimpan. Unduh PDF Surat Retur untuk dicetak dan diserahkan ke supplier?`, { okLabel: 'Unduh PDF' })) await downloadPdf(d.id);
-      picker.focus();
+      await afterSave(d, `Retur <b>${esc(d.doc_no)}</b> tersimpan. Unduh PDF Surat Retur untuk dicetak dan diserahkan ke supplier?`);
     } catch (e) { toast(e.message, 'err', 6000); }
   });
+  async function afterSave(d, pdfAsk) {
+    if (d.short && d.short.length) toast(`${num(d.short.length)} barang stoknya tidak cukup — dicatat di Catatan Barang Stok Tidak Cukup.`, 'warn', 7000);
+    reset();
+    loadHistory();
+    loadSuppliers();
+    loadShorts();
+    if (await confirmDialog('Unduh PDF Surat Retur', pdfAsk, { okLabel: 'Unduh PDF' })) await downloadPdf(d.id);
+    picker.focus();
+  }
+  // Simpan perubahan retur: perlu PIN Admin / PIN Pembatalan. Retur lama diganti dokumen RB baru.
+  function saveEdit(d, payload, summary, shortHtml) {
+    modal({
+      title: `Simpan Perubahan Retur ${d.doc_no}`,
+      body: `<p style="margin-top:0">${summary}</p>
+        <p class="muted small">Retur <b>${esc(d.doc_no)}</b> ditandai <b>diubah</b> dan diganti dokumen retur baru (nomor baru). Stok disesuaikan dengan isi yang baru.
+          Perlu persetujuan <b>PIN Admin</b> atau <b>PIN Pembatalan</b> (kepala toko / pemegang PIN).</p>${shortHtml}
+        <div class="field" style="margin-top:10px"><label>PIN Admin / PIN Pembatalan *</label><input id="rtePin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></div>`,
+      actions: [
+        { label: 'Batal', kind: 'ghost' },
+        {
+          label: 'Simpan Perubahan',
+          kind: 'primary',
+          onClick: async ({ close, el, btn }) => {
+            btn.disabled = true;
+            let r;
+            try {
+              r = await api('returns:edit', { ...payload, id: d.id, approver_pin: $('#rtePin', el).value });
+            } catch (err) {
+              btn.disabled = false;
+              sound('err');
+              toast(err.message, 'err', 7000);
+              if (/PIN/.test(err.message)) { $('#rtePin', el).value = ''; $('#rtePin', el).focus(); }
+              return;
+            }
+            close();
+            toast(`Retur ${d.doc_no} diubah menjadi ${r.doc_no}${r.approved_by ? ` (disetujui ${r.approved_by})` : ''}.`, 'ok', 7000);
+            await afterSave(r, `Retur ${esc(d.doc_no)} diubah menjadi <b>${esc(r.doc_no)}</b> (nomor baru). Unduh PDF Surat Retur yang baru untuk dicetak?`);
+          },
+        },
+      ],
+      onOpen: (el) => {
+        $('#rtePin', el).focus();
+        $('#rtePin', el).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('.modal-foot .btn.primary', el).click(); } });
+      },
+    });
+  }
 
   let searchTimer;
   $('#rtSearch').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadHistory, 200); });
@@ -1495,7 +1591,7 @@ views.returns = (() => {
     histRows = rows;
     $('#rtTokoCount').textContent = diToko.length ? `${num(diToko.length)} retur barangnya masih di toko (belum dikirim)` : 'Semua retur sudah dikirim';
     $('#rtHistory').innerHTML = rows.length ? rows.map((d) => `<tr class="${d.cancelled_at ? 'cancelled' : ''}">
-        <td class="muted">${fmtTime(d.created_at)}</td><td class="mono"><b>${esc(d.doc_no)}</b>${cancelledTag(d)}${d.short_count ? ` <span class="badge bs" title="Stok asal tidak cukup saat retur">Stok kurang ${num(d.short_count)}</span>` : ''}${d.ref_no ? `<div class="psub">Tag karung ${esc(d.ref_no)}</div>` : ''}</td>
+        <td class="muted">${fmtTime(d.created_at)}</td><td class="mono"><b>${esc(d.doc_no)}</b>${returTag(d)}${d.short_count ? ` <span class="badge bs" title="Stok asal tidak cukup saat retur">Stok kurang ${num(d.short_count)}</span>` : ''}${d.ref_no ? `<div class="psub">Tag karung ${esc(d.ref_no)}</div>` : ''}${d.replaces_doc ? `<div class="psub">Pengganti ${esc(d.replaces_doc)}</div>` : ''}</td>
         <td>${esc(d.supplier_name || '-')}</td><td>${zoneTag(d.from_zone)}</td>
         <td class="r">${num(d.line_count)}</td><td class="r"><b>${num(d.total_qty)}</b></td><td>${esc(d.reason || '-')}</td>
         <td>${shipCell(d)}</td>
@@ -1503,6 +1599,12 @@ views.returns = (() => {
       : `<tr><td colspan="9" class="empty-row">${kirim === 'toko' ? 'Tidak ada retur yang barangnya masih di toko.' : kirim === 'dikirim' ? 'Belum ada retur yang ditandai dikirim.' : 'Belum ada retur barang.'}</td></tr>`;
   }
   let histRows = [];
+  // Retur yang tidak berlaku: "Diubah → RB-…" (diganti retur baru) atau "Dihapus"
+  const changedTo = (d) => (/^Diubah menjadi (\S+)/.exec(d.cancel_reason || '') || [])[1] || '';
+  const returTag = (d) => (!d.cancelled_at ? '' : changedTo(d) ? ` <span class="badge bs">Diubah → ${esc(changedTo(d))}</span>` : ' <span class="badge bs">Dihapus</span>');
+  const returCancelInfo = (d) => (!d.cancelled_at ? ''
+    : `<div class="alert danger" style="margin-bottom:10px"><b>${changedTo(d) ? 'Diubah' : 'Dihapus'}</b> ${fmtTime(d.cancelled_at)} · ${esc(d.cancel_reason || '-')}
+        · disetujui ${esc(d.cancel_approved_by || '-')}${d.cancelled_by ? ` · oleh ${esc(d.cancelled_by)}` : ''}</div>`);
   // Status kirim (centang per dokumen): ☐ Masih di toko / ☑ Dikirim + waktu & nama. Retur batal tanpa centang.
   function shipCell(d) {
     if (d.cancelled_at) return '<span class="muted">-</span>';
@@ -1584,7 +1686,8 @@ views.returns = (() => {
     modal({
       title: `Retur ${d.doc_no}`,
       wide: true,
-      body: `${cancelInfo(d)}<div class="kv"><span>Tanggal</span><b>${fmtTime(d.created_at)}</b></div>
+      body: `${returCancelInfo(d)}<div class="kv"><span>Tanggal</span><b>${fmtTime(d.created_at)}</b></div>
+        ${d.replaces_doc ? `<div class="kv"><span>Pengganti retur</span><b>${esc(d.replaces_doc)}</b></div>` : ''}
         <div class="kv"><span>Supplier</span><b>${esc(d.supplier_name || '-')}</b></div>
         <div class="kv"><span>Nomor tag karung</span><b>${esc(d.ref_no || '-')}</b></div>
         <div class="kv"><span>Diambil dari</span><b>${zoneTag(d.from_zone)}</b></div>
@@ -1600,21 +1703,27 @@ views.returns = (() => {
       actions: [
         { label: 'Unduh PDF', kind: 'ghost', onClick: () => downloadPdf(d.id) },
         ...(!d.cancelled_at ? [{ label: d.shipped_at ? 'Batalkan Tanda Dikirim' : 'Tandai Sudah Dikirim', kind: 'ghost', onClick: ({ close }) => { close(); setShipped(d, !d.shipped_at); } }] : []),
-        ...(!d.cancel_block ? [{ label: 'Batalkan Retur', kind: 'danger', onClick: ({ close }) => { close(); cancelDoc(d); } }] : []),
+        ...(!d.cancel_block ? [
+          { label: 'Ubah Retur', kind: 'ghost', onClick: ({ close }) => { close(); startEdit(d); } },
+          { label: 'Hapus Retur', kind: 'danger', onClick: ({ close }) => { close(); cancelDoc(d); } }] : []),
         { label: 'Tutup', kind: 'primary' },
       ],
     });
   });
 
-  // Batal retur: stok asal kembali bertambah (barang tidak jadi dikirim ke supplier)
+  // Hapus retur (belum dikirim): stok asal kembali bertambah, dokumen tetap di riwayat bertanda Dihapus
   function cancelDoc(d) {
     openDocCancelForm({
-      title: `Batalkan Retur ${d.doc_no}`,
-      okLabel: 'Batalkan Retur',
+      title: `Hapus Retur ${d.doc_no}`,
+      okLabel: 'Hapus Retur',
+      reasonLabel: 'Alasan hapus',
+      note: `Retur ditandai <b>Dihapus</b> dan stok ${esc(state.meta.zones[d.from_zone] || d.from_zone)} dikembalikan (boleh menjadi <b>minus</b> bila barangnya sudah terpakai).
+        Dokumen tetap terlihat di riwayat sebagai catatan, dan kantor ikut menerima pembatalannya.`,
       changes: d.items.map((i) => ({ name: i.name || i.sku, text: `${esc(state.meta.zones[d.from_zone] || d.from_zone)} <b class="diff-pos">+${num(i.qty)}</b>` })),
       submit: async (reason, approver_pin) => {
         await api('transfers:cancel', { id: d.id, reason, approver_pin });
-        toast(`Retur ${d.doc_no} dibatalkan, stok dikembalikan.`, 'ok', 6000);
+        toast(`Retur ${d.doc_no} dihapus, stok dikembalikan.`, 'ok', 6000);
+        if (editing && editing.id === d.id) reset();
         loadHistory();
         loadShorts();
       },

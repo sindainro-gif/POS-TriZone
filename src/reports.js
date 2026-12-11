@@ -121,13 +121,14 @@ function returnDocHtml({ store = {}, doc, printedAt = '' }) {
   <div class="store"><b>${esc(store.store_name || 'Toko')}</b><div class="muted">${esc(store.store_address || '').replace(/\n/g, '<br>')}</div></div>
   <div class="title"><h1>SURAT RETUR BARANG</h1><div class="no mono">${esc(doc.doc_no)}</div></div>
 </div>
-${doc.cancelled_at ? `<div class="batal">DIBATALKAN — retur ini tidak berlaku${doc.cancel_reason ? ` (${esc(doc.cancel_reason)})` : ''}</div>` : ''}
+${doc.cancelled_at ? `<div class="batal">${/^Diubah menjadi /.test(doc.cancel_reason || '') ? 'DIGANTI' : 'DIBATALKAN'} — retur ini tidak berlaku${doc.cancel_reason ? ` (${esc(doc.cancel_reason)})` : ''}</div>` : ''}
 <div class="info">
   <div><span>Tanggal</span><b>${esc(tgl)}</b></div>
   <div><span>Kepada (Supplier)</span><b>${esc(doc.supplier_name || '-')}</b></div>
   <div><span>Nomor Tag Karung</span><b>${esc(doc.ref_no || '-')}</b></div>
   <div><span>Diambil dari</span><b>${esc(RETURN_FROM_LABEL[doc.from_zone] || doc.from_zone || '-')}</b></div>
   <div style="grid-column:1 / span 2"><span>Alasan retur</span><b>${esc(doc.reason || '-')}</b></div>
+  ${doc.replaces_doc ? `<div style="grid-column:1 / span 2"><span>Pengganti retur</span><b>${esc(doc.replaces_doc)} (retur yang diubah)</b></div>` : ''}
   ${doc.shipped_at && !doc.cancelled_at ? `<div style="grid-column:1 / span 2"><span>Status</span><b>Sudah dimuat / dikirim ${esc(String(doc.shipped_at).replace(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}).*$/, '$3-$2-$1 $4'))}${doc.shipped_by ? ` (${esc(doc.shipped_by)})` : ''}</b></div>` : ''}
 </div>
 <table>

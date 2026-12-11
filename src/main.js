@@ -1016,7 +1016,7 @@ const ACCESS = {
   // Tambah / ubah / hapus barang & unduh template: hanya Admin (tidak tercantum = Admin). Gudang hanya lewat Import
   'products:import': GUDANG,
   'transfers:create': GUDANG, 'transfers:list': GUDANG, 'transfers:get': GUDANG,
-  'returns:create': RETUR, 'returns:list': RETUR, 'returns:suppliers': RETUR, 'returns:shorts': RETUR, 'returns:pdf': RETUR, 'returns:ship': RETUR, // Retur Barang ke supplier
+  'returns:create': RETUR, 'returns:list': RETUR, 'returns:suppliers': RETUR, 'returns:shorts': RETUR, 'returns:pdf': RETUR, 'returns:ship': RETUR, 'returns:edit': RETUR, // Retur Barang ke supplier
   'receptions:create': GUDANG, 'receptions:list': GUDANG, 'receptions:get': GUDANG,
   'transfers:cancel': GUDANG, 'receptions:cancel': GUDANG, // batal dokumen dengan PIN Admin / PIN Pembatalan
   'receptions:template': GUDANG, 'receptions:importFile': GUDANG, 'receptions:import': GUDANG,
@@ -1281,6 +1281,8 @@ const handlers = {
   'returns:pdf': (a) => saveReturnPdf(a), // PDF Surat Retur Barang (A4) untuk dicetak
   // centang sudah dimuat / dikirim; batal centang perlu PIN Admin / PIN Pembatalan (PIN salah dijeda)
   'returns:ship': (a = {}) => withPinDelay(() => svc.markReturnShipped({ ...a, by: session.name })),
+  // Ubah retur yang belum dikirim (PIN Admin / PIN Pembatalan); hapus = transfers:cancel
+  'returns:edit': (a = {}) => withPinDelay(() => svc.editReturnDoc({ ...a, requested_by: session.name })),
   'transfers:cancel': (a = {}) => withPinDelay(() => svc.cancelTransferDoc({ ...a, requested_by: session.name })),
   'receptions:cancel': (a = {}) => withPinDelay(() => svc.cancelReception({ ...a, requested_by: session.name })),
 

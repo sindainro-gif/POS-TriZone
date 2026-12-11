@@ -446,7 +446,7 @@ app.on('browser-window-created', (_e, win) => {
       await run(`document.querySelector('#rtHistory [data-id]').click()`);
       await wait(400);
       const rtDetail = await run(`({ title: document.querySelector('#modalRoot .modal-head').innerText, btn: [...document.querySelectorAll('#modalRoot .modal-foot .btn')].map((b) => b.textContent).join(',') })`);
-      if (!/^Retur RB-/.test(rtDetail.title) || !/Batalkan Retur/.test(rtDetail.btn)) throw new Error(`detail Retur tidak sesuai: ${JSON.stringify(rtDetail)}`);
+      if (!/^Retur RB-/.test(rtDetail.title) || !/Ubah Retur/.test(rtDetail.btn) || !/Hapus Retur/.test(rtDetail.btn)) throw new Error(`detail Retur tidak sesuai: ${JSON.stringify(rtDetail)}`);
       await shot('04g-retur-detail');
       await run(`document.querySelector('#modalRoot .btn.primary').click()`);
       await wait(200);
@@ -498,7 +498,7 @@ app.on('browser-window-created', (_e, win) => {
       console.log('status kirim retur:', JSON.stringify({ tokoCount0, shipAsk, shipRow, tokoRows, tokoCount, shipDetail: shipDetail.btn }));
       if (!/2 retur barangnya masih di toko/.test(tokoCount0) || !/Tandai Sudah Dikirim/.test(shipAsk.title) || shipAsk.box || !/Dikirim .*Pemilik/.test(shipRow)
         || tokoRows.length !== 1 || !tokoRows[0].includes(rb2.doc_no) || !/1 retur barangnya masih di toko/.test(tokoCount)
-        || !/Sudah dimuat \/ dikirim/.test(shipDetail.body) || /Batalkan Retur/.test(shipDetail.btn) || !/Batalkan Tanda Dikirim/.test(shipDetail.btn)
+        || !/Sudah dimuat \/ dikirim/.test(shipDetail.body) || /Hapus Retur|Ubah Retur/.test(shipDetail.btn) || !/Batalkan Tanda Dikirim/.test(shipDetail.btn)
         || !svc.getTransferDoc({ id: rb1.id }).shipped_at) throw new Error('centang status kirim retur tidak sesuai');
       // Batal centang perlu PIN Admin / PIN Pembatalan: PIN salah ditolak (tetap dikirim), PIN Admin menyetujui
       await run(`${rtRow(rb1.doc_no)}.querySelector('input[data-ship]').click()`);
@@ -516,6 +516,53 @@ app.on('browser-window-created', (_e, win) => {
       if (!/Batalkan Tanda Dikirim/.test(unshipAsk.title) || !unshipAsk.pin || !unshipAsk.box || !unshipWrong.shipped || !unshipWrong.open
         || !/PIN Admin \/ PIN Pembatalan salah/.test(unshipToast) || !/disetujui Pemilik/.test(unshipToast)
         || svc.getTransferDoc({ id: rb1.id }).shipped_at || !/Masih di toko/.test(unshipRow)) throw new Error('batal centang kirim retur seharusnya perlu PIN');
+      // Ubah retur (belum dikirim) dengan PIN: RB-…-002 dimuat ke form, Sabun diubah 5 → 3, PIN salah ditolak, PIN Admin menyetujui
+      const btnByText = (t) => `[...document.querySelectorAll('#modalRoot .modal-foot .btn')].find((b) => b.textContent === ${JSON.stringify(t)})`;
+      await run(`${rtRow(rb2.doc_no)}.querySelector('[data-id]').click()`);
+      await wait(500);
+      await run(`${btnByText('Ubah Retur')}.click()`);
+      await wait(800);
+      const rtEditForm = await run(`({ title: document.querySelector('#rtFormTitle').innerText, note: document.querySelector('#rtEditNote').innerText, submit: document.querySelector('#rtSubmit').innerText,
+        rows: [...document.querySelectorAll('#rtItems tr[data-i]')].map((r) => r.querySelector('td:nth-child(2)').innerText + ':' + r.querySelector('input[data-act="qty"]').value + ':' + r.querySelector('td:nth-child(6)').innerText) })`);
+      await run(`(() => { const q = document.querySelector('#rtItems input[data-act="qty"]'); q.value = '3'; q.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await wait(200);
+      const rtEditCell = await run(`document.querySelector('#rtItems tr[data-i] td:nth-child(6)').innerText`);
+      await shot('04k-retur-ubah');
+      await run(`document.querySelector('#rtSubmit').click()`);
+      await wait(400);
+      const rtEditAsk = await run(`({ title: (document.querySelector('#modalRoot .modal-head') || {}).innerText || '', pin: !!document.querySelector('#rtePin') })`);
+      await run(`(() => { document.querySelector('#rtePin').value = '000000'; document.querySelector('#modalRoot .modal-foot .btn.primary').click(); })()`);
+      await wait(1600);
+      const rtEditWrong = { cancelled: !!svc.getTransferDoc({ id: rb2.id }).cancelled_at, open: await run(`!!document.querySelector('#rtePin')`) };
+      await run(`(() => { document.querySelector('#rtePin').value = '111111'; document.querySelector('#modalRoot .modal-foot .btn.primary').click(); })()`);
+      await wait(1000);
+      const rtEditPdfAsk = await run(`(document.querySelector('#modalRoot .modal-head') || {}).innerText || ''`);
+      await run(`document.querySelector('#modalRoot .btn.ghost').click()`); // tidak unduh PDF
+      await wait(500);
+      const rb3 = svc.listTransferDocs({ returns: true })[0];
+      const rtEdited = await run(`({ title: document.querySelector('#rtFormTitle').innerText, newRow: ${rtRow(rb3.doc_no)}.innerText.replace(/\\s+/g, ' '),
+        oldRow: [...document.querySelectorAll('#rtHistory tr')].find((r) => (r.querySelector('.mono b') || {}).textContent === ${JSON.stringify(rb2.doc_no)}).innerText.replace(/\\s+/g, ' '), toast: [...document.querySelectorAll('#toasts .toast')].map((t) => t.innerText).join(' | ') })`);
+      console.log('ubah retur:', JSON.stringify({ rtEditForm, rtEditCell, rtEditAsk, rtEditWrong, rtEditPdfAsk, rtEdited, rb3: [rb3.doc_no, rb3.replaces_doc] }));
+      if (rtEditForm.title !== `Ubah Retur ${rb2.doc_no}` || !/PIN Admin/.test(rtEditForm.note) || rtEditForm.submit !== 'Simpan Perubahan'
+        || rtEditForm.rows.length !== 1 || !/^SBN-005:5:3 — KURANG$/.test(rtEditForm.rows[0]) || !/^3$/.test(rtEditCell)
+        || !/Simpan Perubahan Retur/.test(rtEditAsk.title) || !rtEditAsk.pin || rtEditWrong.cancelled || !rtEditWrong.open || !/PIN Admin \/ PIN Pembatalan salah/.test(rtEdited.toast)
+        || !/Unduh PDF Surat Retur/.test(rtEditPdfAsk) || rb3.replaces_doc !== rb2.doc_no || svc.getTransferDoc({ id: rb2.id }).cancel_reason !== `Diubah menjadi ${rb3.doc_no}`
+        || rtEdited.title !== 'Dokumen Retur Baru' || !rtEdited.newRow.includes(`Pengganti ${rb2.doc_no}`) || !rtEdited.oldRow.includes(`Diubah → ${rb3.doc_no}`)
+        || !new RegExp(`diubah menjadi ${rb3.doc_no} \\(disetujui Pemilik\\)`).test(rtEdited.toast)
+        || svc.getProduct('SBN-005').damaged_stock !== bsSabun - 3) throw new Error('ubah retur tidak sesuai');
+      // Hapus retur: alasan + PIN → stok BS kembali, riwayat bertanda Dihapus, catatan stok kurang ikut hilang
+      await run(`${rtRow(rb3.doc_no)}.querySelector('[data-id]').click()`);
+      await wait(500);
+      await run(`${btnByText('Hapus Retur')}.click()`);
+      await wait(400);
+      const rtDelAsk = await run(`(document.querySelector('#modalRoot .modal-head') || {}).innerText || ''`);
+      await run(`(() => { document.querySelector('#dcReason').value = 'Tidak jadi retur'; document.querySelector('#dcPin').value = '111111'; document.querySelector('#modalRoot .modal-foot .btn.danger').click(); })()`);
+      await wait(1000);
+      const rtDeleted = await run(`({ row: ${rtRow(rb3.doc_no)}.innerText.replace(/\\s+/g, ' '), shorts: document.querySelector('#rtShorts').innerText })`);
+      console.log('hapus retur:', JSON.stringify({ rtDelAsk, rtDeleted }));
+      if (rtDelAsk !== `Hapus Retur ${rb3.doc_no}` || !/Dihapus/.test(rtDeleted.row) || !/Belum ada retur dengan stok tidak cukup/.test(rtDeleted.shorts)
+        || svc.getTransferDoc({ id: rb3.id }).cancel_reason !== 'Tidak jadi retur' || svc.getProduct('SBN-005').damaged_stock !== bsSabun) throw new Error('hapus retur tidak sesuai');
+      await shot('04l-retur-hapus');
       if (svc.listTransferDocs().some((d) => d.to_zone === 'supplier')) throw new Error('retur seharusnya tidak muncul di riwayat Mutasi');
       await run(`go('transfers')`);
       await wait(500);

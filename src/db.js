@@ -350,6 +350,8 @@ const ADDED_COLUMNS = [['inventory', 'sold_out_at', 'DATETIME'], ['stock_transfe
   ['stock_transfer_docs', 'short_json', 'TEXT'],
   // Retur: barang sudah dimuat ke truk / dikirim (dicentang per dokumen), dan oleh siapa
   ['stock_transfer_docs', 'shipped_at', 'DATETIME'], ['stock_transfer_docs', 'shipped_by', 'TEXT'],
+  // Retur yang diubah: dokumen baru mencatat nomor retur lama yang digantikannya (retur lama ditandai batal)
+  ['stock_transfer_docs', 'replaces_doc', 'TEXT'],
   // Uang pesanan: kasir yang menerima (deposit awal & tambah deposit)
   ['order_cash', 'created_by', 'TEXT']];
 

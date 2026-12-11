@@ -1070,25 +1070,63 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
   // Retur barang ke supplier (menu Retur Barang): dokumen RB-YYYYMMDD-001, stok asal langsung berkurang.
   // Stok asal tidak cukup tetap boleh (barang fisiknya ada): stok menjadi minus dan barangnya dicatat di dokumen
   // (short_json: stok sebelum retur, jumlah diretur, kekurangan) untuk daftar "Barang Stok Tidak Cukup".
-  function createReturnDoc({ from_zone, supplier_name, ref_no, reason, items = [] } = {}) {
+  function returnInput({ from_zone, supplier_name, ref_no, reason, items = [] } = {}) {
     if (!RETURN_FROM.includes(from_zone)) fail('Asal stok retur harus Gudang BS atau Gudang Utama.');
-    const supplier = toStr(supplier_name, 'Supplier', { max: 100 });
-    const ref = toStr(ref_no, 'Nomor tag karung', { max: 60 });
-    const why = toStr(reason, 'Alasan', { max: 200 });
-    const lines = transferLines(items);
+    return {
+      from_zone,
+      supplier: toStr(supplier_name, 'Supplier', { max: 100 }),
+      ref: toStr(ref_no, 'Nomor tag karung', { max: 60 }),
+      why: toStr(reason, 'Alasan', { max: 200 }),
+      lines: transferLines(items),
+    };
+  }
+
+  // Tulis dokumen RB (di dalam transaksi) + catatan barang yang stok asalnya tidak cukup
+  function writeReturnDoc({ from_zone, supplier, ref, why, lines }, now, replaces = '') {
+    const col = ZONE_COL[from_zone];
+    const short = [];
+    for (const l of lines) {
+      const stock = Number((db.get(`SELECT ${col} AS n FROM inventory WHERE sku = ?`, [l.p.sku]) || {}).n) || 0;
+      if (stock < l.qty) short.push({ sku: l.p.sku, name: l.p.name, stock, qty: l.qty, short: l.qty - Math.max(0, stock) });
+    }
+    const did = writeTransferDoc(from_zone, 'supplier', why, lines, now, { prefix: 'RB', supplier_name: supplier, ref_no: ref, allowShort: true });
+    if (short.length) db.run('UPDATE stock_transfer_docs SET short_json = ? WHERE id = ?', [JSON.stringify(short), did]);
+    if (replaces) db.run('UPDATE stock_transfer_docs SET replaces_doc = ? WHERE id = ?', [replaces, did]);
+    return did;
+  }
+
+  function createReturnDoc(args = {}) {
+    const input = returnInput(args);
     const now = localNow();
-    const id = db.tx(() => {
-      const col = ZONE_COL[from_zone];
-      const short = [];
-      for (const l of lines) {
-        const stock = Number((db.get(`SELECT ${col} AS n FROM inventory WHERE sku = ?`, [l.p.sku]) || {}).n) || 0;
-        if (stock < l.qty) short.push({ sku: l.p.sku, name: l.p.name, stock, qty: l.qty, short: l.qty - Math.max(0, stock) });
-      }
-      const did = writeTransferDoc(from_zone, 'supplier', why, lines, now, { prefix: 'RB', supplier_name: supplier, ref_no: ref, allowShort: true });
-      if (short.length) db.run('UPDATE stock_transfer_docs SET short_json = ? WHERE id = ?', [JSON.stringify(short), did]);
-      return did;
-    });
+    const id = db.tx(() => writeReturnDoc(input, now));
     return getTransferDoc({ id });
+  }
+
+  // Ubah retur yang barangnya belum dikirim (PIN Admin / PIN Pembatalan). Retur lama ditandai batal
+  // ("Diubah menjadi RB-…", stoknya dikembalikan) dan diganti dokumen RB baru berisi data yang sudah diubah,
+  // supaya kantor menerima perubahan lewat jalur yang sudah ada (dokumen baru + dokumen batal).
+  function editReturnDoc({ id, approver_pin, requested_by, ...args } = {}) {
+    const d = db.get('SELECT * FROM stock_transfer_docs WHERE id = ?', [Number(id) || 0]);
+    if (!d || d.to_zone !== 'supplier') fail('Dokumen retur tidak ditemukan.');
+    const block = transferCancelBlock(d);
+    if (block) fail(block.replace('tidak bisa dibatalkan', 'tidak bisa diubah'));
+    const input = returnInput(args);
+    const approved_by = approverAdmin(approver_pin);
+    const by = toStr(requested_by, 'Diubah oleh', { max: 80 });
+    const now = localNow();
+    const newId = db.tx(() => {
+      // Kembalikan stok retur lama ke zona asalnya, lalu tulis retur baru (stok tidak cukup dihitung setelahnya)
+      for (const l of db.all('SELECT sku, qty FROM stock_transfers WHERE doc_id = ?', [d.id])) {
+        db.run('INSERT OR IGNORE INTO inventory(sku) VALUES(?)', [l.sku]);
+        if (ZONE_COL[d.from_zone]) db.run(`UPDATE inventory SET ${ZONE_COL[d.from_zone]} = ${ZONE_COL[d.from_zone]} + ? WHERE sku = ?`, [l.qty, l.sku]);
+      }
+      const nid = writeReturnDoc(input, now, d.doc_no);
+      const newNo = db.get('SELECT doc_no FROM stock_transfer_docs WHERE id = ?', [nid]).doc_no;
+      db.run('UPDATE stock_transfer_docs SET cancelled_at = ?, cancel_reason = ?, cancelled_by = ?, cancel_approved_by = ? WHERE id = ?',
+        [now, `Diubah menjadi ${newNo}`, by, approved_by, d.id]);
+      return nid;
+    });
+    return { ...getTransferDoc({ id: newId }), approved_by };
   }
 
   const shortOf = (d) => { try { return JSON.parse((d && d.short_json) || '[]') || []; } catch (_) { return []; } };
@@ -1206,7 +1244,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
   // ---------------------------------------------------------------- Batal mutasi / penerimaan
   // Disetujui PIN Admin / PIN Pembatalan. Dokumen TIDAK dihapus: ditandai batal (alasan, penyetuju) dan stok
   // dikembalikan seperti sebelum dokumen dibuat — boleh menjadi minus bila barangnya sudah terpakai.
-  // Hanya dokumen CANCEL_DAYS hari terakhir; dokumen otomatis (pesanan / batal nota / mutasi lama) tidak bisa.
+  // Hanya dokumen CANCEL_DAYS hari terakhir (retur: selama belum dikirim); dokumen otomatis (pesanan / batal nota / mutasi lama) tidak bisa.
   const CANCEL_DAYS = 7;
   function cancelCutoff() {
     const d = new Date(`${localNow().slice(0, 10)}T00:00:00Z`);
@@ -1214,11 +1252,16 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     return `${d.toISOString().slice(0, 10)} 00:00:00`;
   }
   // Alasan dokumen ini tidak bisa dibatalkan (null = bisa). Dipakai layar untuk menampilkan tombol Batalkan.
+  // Retur Barang: bisa diubah / dihapus kapan saja selama barangnya belum dimuat / dikirim (tanpa batas hari).
   function transferCancelBlock(d) {
     if (!d) return 'Dokumen mutasi tidak ditemukan.';
-    if (d.cancelled_at) return `${d.to_zone === 'supplier' ? 'Retur' : 'Mutasi'} ini sudah dibatalkan.`;
-    if (d.to_zone === 'supplier' && d.shipped_at) return 'Retur ini sudah dimuat / dikirim. Hapus centang Sudah Dikirim dulu bila memang batal.';
-    if (d.to_zone === 'supplier' && String(d.created_at || '') < cancelCutoff()) return `Hanya retur ${CANCEL_DAYS} hari terakhir yang bisa dibatalkan.`;
+    if (d.to_zone === 'supplier') {
+      if (d.cancelled_at) return /^Diubah menjadi /.test(d.cancel_reason || '') ? `Retur ini sudah ${d.cancel_reason.charAt(0).toLowerCase()}${d.cancel_reason.slice(1)}.` : 'Retur ini sudah dihapus.';
+      if (d.shipped_at) return 'Retur ini sudah dimuat / dikirim, tidak bisa diubah atau dihapus. Batalkan tanda Sudah Dikirim dulu (perlu PIN) bila memang perlu.';
+      if (/^MT-LAMA-/.test(d.doc_no)) return 'Retur dari versi lama tidak bisa dibatalkan.';
+      return null;
+    }
+    if (d.cancelled_at) return 'Mutasi ini sudah dibatalkan.';
     if (/^MT-LAMA-/.test(d.doc_no)) return 'Mutasi dari versi lama tidak bisa dibatalkan.';
     if (/^Pesanan PSN-/.test(d.reason || '')) return 'Mutasi ini dibuat otomatis saat pesanan diambil, tidak bisa dibatalkan di sini.';
     if (/batal nota/i.test(d.reason || '')) return 'Mutasi ini dibuat otomatis oleh Batal Nota, tidak bisa dibatalkan di sini.';
@@ -2016,12 +2059,12 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
       return { docs: docs.map(({ id, ...r }) => ({ ...r, items: numbered(items.get(id), 'reception_id') })), last: docs.length ? docs[docs.length - 1].id : cur, full: docs.length === limit };
     }
     if (kind === 'transfers') {
-      const docs = db.all('SELECT id, doc_no, from_zone, to_zone, reason, created_at, line_count, total_qty, supplier_name, ref_no FROM stock_transfer_docs WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
+      const docs = db.all('SELECT id, doc_no, from_zone, to_zone, reason, created_at, line_count, total_qty, supplier_name, ref_no, replaces_doc FROM stock_transfer_docs WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
       const lines = docs.length ? groupBy(db.all('SELECT doc_id, sku, qty FROM stock_transfers WHERE doc_id BETWEEN ? AND ? ORDER BY id',
         [docs[0].id, docs[docs.length - 1].id]), 'doc_id') : new Map();
-      // Retur Barang: supplier & nomor tag karung ikut di kolom alasan (kolom yang sudah dibaca kantor)
-      const why = (r) => [r.supplier_name && `Supplier: ${r.supplier_name}`, r.ref_no && `Tag karung: ${r.ref_no}`, r.reason].filter(Boolean).join(' · ').slice(0, 300);
-      return { docs: docs.map(({ id, supplier_name, ref_no, ...r }) => ({ ...r, reason: why({ ...r, supplier_name, ref_no }), lines: numbered(lines.get(id), 'doc_id') })),
+      // Retur Barang: supplier, nomor tag karung & retur yang digantikan (retur diubah) ikut di kolom alasan (kolom yang sudah dibaca kantor)
+      const why = (r) => [r.supplier_name && `Supplier: ${r.supplier_name}`, r.ref_no && `Tag karung: ${r.ref_no}`, r.replaces_doc && `Pengganti ${r.replaces_doc}`, r.reason].filter(Boolean).join(' · ').slice(0, 300);
+      return { docs: docs.map(({ id, supplier_name, ref_no, replaces_doc, ...r }) => ({ ...r, reason: why({ ...r, supplier_name, ref_no, replaces_doc }), lines: numbered(lines.get(id), 'doc_id') })),
         last: docs.length ? docs[docs.length - 1].id : cur, full: docs.length === limit };
     }
     const docs = db.all('SELECT id, doc_no, zone, notes, created_at, count_at, line_count, plus_qty, minus_qty FROM stock_opname_docs WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
@@ -2251,7 +2294,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     createOrder, getOrder, listOrders, ordersDue, completeOrder, cancelOrder, addOrderDeposit,
     archiveShift, pruneShiftHistory, listShiftHistory,
     importOfflineSale, offlineChecks, markOfflineChecked,
-    createTransfer, listTransfers, createTransferDoc, createReturnDoc, returnSuppliers, listReturnShorts, markReturnShipped, listTransferDocs, getTransferDoc, cancelTransferDoc,
+    createTransfer, listTransfers, createTransferDoc, createReturnDoc, editReturnDoc, returnSuppliers, listReturnShorts, markReturnShipped, listTransferDocs, getTransferDoc, cancelTransferDoc,
     createReception, listReceptions, getReception, importReceptions, cancelReception,
     createOpname, listOpnames, getOpname, opnameSheet, planOpnameImport, importOpname,
     createReceptionDraft, listReceptionDrafts, countReceptionDrafts, processReceptionDraft, deleteReceptionDraft,
