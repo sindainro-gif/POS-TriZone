@@ -990,7 +990,7 @@ function pdfTeks(halaman) {
     await buka('keuangan');
     await page.waitForSelector('#kuToko');
     assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM'], 'toko keuangan aktif, urut toko');
-    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'pengaturan']);
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'faktur', 'pengaturan']);
     await page.waitForSelector('#kuIsi .alert.ok');
     assert.match(await page.textContent('#kuInfo'), /Saldo awal Tropodo .* belum diisi/);
     // Saldo awal: Kas Besar + Bank BTN − Utang Usaha → selisih ke Ekuitas Saldo Awal
@@ -1209,6 +1209,164 @@ function pdfTeks(halaman) {
     await page.waitForSelector(`#kuIsi .mono:has-text("BTN-${perKu.replace(/-/g, '')}")`);
     assert.ok(await page.locator('#kuIsi .pill:has-text("Mutasi bank")').count() > 0);
     ok('keuangan bank (owner): upload e-statement BTN (PDF) & mutasi BCA (Excel) dengan pratinjau, file salah ditolak, upload ulang dilewati, akun otomatis (aturan, transfer pembeli dari kasir, potongan MDR), pilih akun + aturan baru, rekonsiliasi cocok, Excel, batal upload lalu upload ulang, neraca seimbang');
+    // Keuangan → Faktur & Pembayaran (owner): upload Rincian Faktur Penjualan Accurate, catat pembayaran dari mutasi bank & tunai, bagi ke faktur
+    const fileFakturUji = (nama) => {
+      const r = (isi) => { const a = new Array(20).fill(null); for (const [i, v] of Object.entries(isi)) a[i] = v; return a; };
+      const blok = (no, pel, items, pajak = 0, jt = null) => {
+        const sub = items.reduce((s, [, , q, , h]) => s + q * h, 0);
+        return [r({ 2: 'Nomor #', 4: ':', 5: no, 9: 'Pelanggan', 11: ':', 13: pel }), r({ 2: 'Tanggal', 4: ':', 5: dmyK, ...(jt ? { 9: 'Tgl Jatuh Tempo', 11: ':', 13: jt } : {}) }),
+          r({ 3: 'Kode #', 7: 'Nama Barang', 12: 'Kuantitas', 15: 'Satuan', 17: '@Harga', 19: 'Total Harga' }),
+          ...items.map(([k, n, q, s, h]) => r({ 3: k, 7: n, 12: q, 15: s, 17: h, 19: q * h })),
+          r({ 15: 'Sub Total', 17: ':', 19: sub }), ...(pajak ? [r({ 15: 'PPN', 17: ':', 19: pajak })] : []), r({ 15: 'Total', 17: ':', 19: sub + pajak })];
+      };
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([r({ 1: 'PT Pemasok Jaya' }), r({ 1: 'Rincian Faktur Penjualan' }),
+        ...blok('FJ-UJI-001', 'Tropodo', [['PLJ-001', 'Ember Plastik 20L', 2, 'Coly', 150000]], 0, dmyK),
+        ...blok('FJ-UJI-002', 'Tropodo Special', [['RTN-001', 'Kursi Rotan Olive', 4, '', 100000]], 44000),
+        ...blok('FJ-UJI-003', 'Malang', [['PLJ-001', 'Ember Plastik 20L', 1, 'Coly', 100000]]),
+        ...blok('FJ-UJI-004', 'Toko Baru Uji', [['ZZ-999', 'Barang Lain', 1, 'Pcs', 50000]]),
+        r({ 1: 'ACCURATE Accounting System Report' })]), 'Rincian');
+      const p = path.join(OUT, nama);
+      XLSX.writeFile(wb, p);
+      return p;
+    };
+    const ringkasAp = async () => {
+      await page.waitForSelector('#apRingkas tr.klik');
+      return page.$$eval('#apRingkas tr.klik', (r) => r.map((x) => [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim())));
+    };
+    await page.click('#kuTab [data-t="faktur"]');
+    await page.waitForSelector('#apLihat');
+    await page.waitForSelector('#kuIsi .alert.warn:has-text("1 transfer keluar")');
+    assert.match(await page.textContent('#kuIsi'), /Belum ada faktur pemasok/);
+    // Upload: pratinjau, lalu simpan; Malang = toko lain, nama baru = belum dipetakan
+    await page.click('#apUpload');
+    await page.setInputFiles('#fuFile', fileAccurate());
+    await page.waitForSelector('#fuPrev .alert.bad:has-text("bukan laporan Rincian Faktur")');
+    await page.setInputFiles('#fuFile', fileFakturUji('Rincian_Faktur_uji.xlsx'));
+    await page.waitForSelector('#fuPrev .alert.ok');
+    assert.match((await page.innerText('#fuPrev')).replace(/\s+/g, ' '), /Rincian Faktur Penjualan · PT Pemasok Jaya .*4 faktur · 4 baris barang · total Rp 894\.000 \(PPN Rp 44\.000\)/);
+    await shot('13e-keuangan-faktur-upload');
+    await page.click('.modal-kaki .btn.primary');
+    await page.waitForSelector('.modal h3:has-text("Faktur disimpan")');
+    const hasilFk = (await page.innerText('.modal')).replace(/\s+/g, ' ');
+    assert.match(hasilFk, /2 faktur baru disimpan untuk TRP Tropodo\./);
+    assert.match(hasilFk, /1 faktur untuk toko lain/);
+    assert.match(hasilFk, /Pelanggan belum dipetakan ke toko .*Toko Baru Uji/);
+    await page.click('.modal-kaki .btn.primary');
+    assert.deepStrictEqual((await ringkasAp()).map((c) => [c[0], c[1], c[2], c[9]]), [['PT Pemasok Jaya', '2', 'Rp 744.000', 'Rp 744.000']]);
+    assert.deepStrictEqual(await db("select nomor, total::int, pajak::int from faktur where kode_toko = 'TRP' order by nomor"),
+      [{ nomor: 'FJ-UJI-001', total: 300000, pajak: 0 }, { nomor: 'FJ-UJI-002', total: 444000, pajak: 44000 }]);
+    // Pembayaran dari baris mutasi BTN (berakun Utang Usaha): tanggal & jumlah ikut mutasi, isi otomatis terlama dulu
+    await page.click('#apDariBank');
+    await page.waitForSelector('#byAkun');
+    assert.match(await page.inputValue('#byAkun'), /^M:\d+$/);
+    assert.deepStrictEqual([await page.inputValue('#byJml'), await page.$eval('#byJml', (i) => i.disabled)], ['500.000', true]);
+    await page.selectOption('#byPemasok', { label: 'PT Pemasok Jaya' });
+    await page.waitForSelector('#byFaktur .apBagi');
+    await page.click('#byFaktur [data-otomatis]');
+    assert.deepStrictEqual(await page.$$eval('#byFaktur .apBagi', (x) => x.map((i) => i.value)), ['300.000', '200.000']);
+    assert.match(await page.textContent('#byFaktur [data-info]'), /habis dibagi/);
+    await shot('13f-keuangan-bayar');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Pembayaran dicatat dan dibagi ke faktur/);
+    await page.waitForFunction(() => !document.querySelector('#kuIsi .alert.warn'));
+    // Pembayaran tunai lebih dari sisa tagihan: sisanya belum dibagi (hutang bersih minus)
+    await page.click('#apBayar');
+    await page.waitForSelector('#byAkun');
+    await page.selectOption('#byAkun', '1101');
+    await page.selectOption('#byPemasok', { label: 'PT Pemasok Jaya' });
+    await page.fill('#byJml', '300.000');
+    await page.waitForSelector('#byFaktur .apBagi');
+    assert.strictEqual(await page.locator('#byFaktur .apBagi').count(), 1, 'hanya faktur yang belum lunas');
+    await page.fill('#byFaktur .apBagi', '250.000');
+    assert.match(await page.textContent('#byFaktur [data-info]'), /melebihi sisa tagihan/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/melebihi sisa tagihannya/);
+    await page.click('#byFaktur [data-otomatis]');
+    assert.strictEqual(await page.inputValue('#byFaktur .apBagi'), '244.000');
+    assert.match(await page.textContent('#byFaktur [data-info]'), /sisa belum dibagi Rp 56\.000/);
+    await page.fill('#byKet', 'Tunai ke sales');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Rp 56\.000 belum dibagi ke faktur/);
+    await page.waitForFunction(() => /-Rp|Rp\s?-|−/.test(document.querySelector('#apRingkas')?.innerText || ''));
+    const rkAp = (await ringkasAp())[0];
+    assert.deepStrictEqual([rkAp[1], rkAp[2], rkAp[8]], ['0', '-', 'Rp 56.000']);
+    assert.match(rkAp[9], /-Rp\s?56\.000|Rp\s?-56\.000/);
+    assert.match(await page.textContent('#kuIsi'), /Cocokkan dengan buku/);
+    assert.deepStrictEqual(await db(`select y.akun, y.jumlah::int, (y.bank_mutasi_id is not null) as bank, coalesce(sum(g.jumlah) filter (where g.dibatalkan_at is null), 0)::int as dibagi
+      from pembayaran y left join pembayaran_bagi g on g.pembayaran_id = y.id where y.kode_toko = 'TRP' group by y.id order by y.id`),
+    [{ akun: '1104', jumlah: 500000, bank: true, dibagi: 500000 }, { akun: '1101', jumlah: 300000, bank: false, dibagi: 244000 }]);
+    // Daftar faktur → rincian: barang & pembayaran; batalkan pembagian yang salah
+    await page.selectOption('#apLihat', 'faktur');
+    await page.selectOption('#apStatus', 'semua');
+    await page.waitForSelector('#apDaftar tbody tr:has-text("FJ-UJI-002")');
+    assert.deepStrictEqual(await page.$$eval('#apDaftar tbody tr', (r) => r.map((x) => [x.cells[1].innerText.trim(), x.cells[7].innerText.trim()])),
+      [['FJ-UJI-001', 'Lunas'], ['FJ-UJI-002', 'Lunas']]);
+    const [xlsFk] = await Promise.all([page.waitForEvent('download'), page.click('#kuUnduh')]);
+    assert.strictEqual(xlsFk.suggestedFilename(), 'Faktur_pemasok_TRP_semua.xlsx');
+    assert.deepStrictEqual(XLSX.utils.sheet_to_json(XLSX.readFile(await xlsFk.path()).Sheets.Faktur, { header: 1 }).slice(1).map((x) => [x[1], x[9], x[11]]),
+      [['FJ-UJI-001', 300000, 0], ['FJ-UJI-002', 444000, 0]]);
+    await page.click('#apDaftar tbody tr:has-text("FJ-UJI-002")');
+    await page.waitForSelector('.modal h3:has-text("Faktur FJ-UJI-002")');
+    const rinciFk = (await page.innerText('.modal')).replace(/\s+/g, ' ');
+    assert.match(rinciFk, /RTN-001 Kursi Rotan Olive 4 Coly \(master\)/);
+    assert.match(rinciFk, /Bank BTN Rp 200\.000 .*Kas Besar \(tunai\) Rp 244\.000/);
+    await page.click('.modal [data-batal-bagi] >> nth=1');
+    await page.fill('#apAlasan', 'Salah faktur');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/Pembagian dibatalkan/);
+    await page.waitForSelector('#apDaftar tbody tr:has-text("Dibayar sebagian")');
+    // Daftar pembayaran → bagi lagi sisa pembayaran tunai
+    await page.selectOption('#apLihat', 'bayar');
+    await page.selectOption('#perPilih', '30');
+    await page.waitForSelector('#apBayarBaris [data-bagi]');
+    assert.strictEqual(await page.locator('#apBayarBaris [data-hubung]').count(), 0, 'pembayaran dari mutasi tidak perlu dicocokkan lagi');
+    await page.click('#apBayarBaris [data-bagi]');
+    await page.waitForSelector('.modal #bgFaktur .apBagi');
+    await page.click('#bgFaktur [data-otomatis]');
+    assert.strictEqual(await page.inputValue('#bgFaktur .apBagi'), '244.000');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Pembagian disimpan/);
+    await tungguDb("select count(*)::int, sum(jumlah)::int from pembayaran_bagi where dibatalkan_at is null", [3, 744000]);
+    await shot('13g-keuangan-pembayaran');
+    // Jurnal: faktur (Persediaan + PPN Masukan / Utang Usaha) & bayar tunai; neraca tetap seimbang
+    await page.click('#kuTab [data-t="neraca"]');
+    await page.waitForSelector('#kuIsi tr[data-akun="1402"]');
+    assert.match(await page.textContent('#kuIsi .alert'), /Neraca seimbang/);
+    assert.strictEqual(await nilaiAkun('1402'), 44000);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.selectOption('#kuSumber', 'otomatis');
+    await page.waitForSelector('#kuIsi .pill:has-text("Faktur pemasok")');
+    assert.ok(await page.locator('#kuIsi .pill:has-text("Bayar pemasok")').count() === 1, 'pembayaran dari bank tidak dijurnal dua kali');
+    ok('keuangan faktur & pembayaran (owner): upload Rincian Faktur Penjualan Accurate (pratinjau, file salah ditolak, toko lain & pelanggan belum dipetakan dilewati), bayar dari mutasi bank & tunai, isi otomatis terlama dulu, isian melebihi sisa ditolak, hutang bersih minus, rincian faktur, batal & bagi ulang, Excel, jurnal & neraca seimbang');
+
+    // AR: hanya Keuangan → Faktur & Pembayaran; tanpa pencocokan buku & tombol batal pembayaran
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('ar@contoh.local', 'ar12345');
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['keuangan']);
+    await page.waitForSelector('#apLihat');
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['faktur']);
+    assert.strictEqual(await page.textContent('#kuInfo'), '', 'AR tanpa peringatan saldo awal');
+    await page.selectOption('#apLihat', 'ringkas');
+    await ringkasAp();
+    assert.doesNotMatch(await page.textContent('#kuIsi'), /Cocokkan dengan buku/);
+    await page.selectOption('#apLihat', 'bayar');
+    await page.waitForSelector('#apBayarBaris tr');
+    assert.strictEqual(await page.locator('#apBayarBaris [data-batal-bayar]').count(), 0);
+    for (const h of ['ringkasan', 'penjualan', 'stok']) {
+      await page.goto(`${BASE}/#${h}`);
+      await page.waitForSelector('#apLihat');
+      assert.match(await page.textContent('#isi h1'), /^Keuangan$/, `AR: #${h} dialihkan`);
+    }
+    await shot('13h-keuangan-ar');
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('owner@contoh.local', 'owner123');
+    await buka('keuangan');
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.waitForSelector('#kuBaru');
+    ok('AR: hanya menu Keuangan tab Faktur & Pembayaran, tanpa pencocokan buku & batal pembayaran, halaman lain dialihkan');
 
     // Keuangan (admin kantor): bisa melihat dan membuat jurnal, saldo awal & batal jurnal hanya owner
     await page.click('#btnKeluar');
@@ -1260,7 +1418,8 @@ function pdfTeks(halaman) {
     ok('toko: owner membuat kunci (tampil sekali), memetakan pelanggan Accurate');
 
     await buka('pengguna');
-    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 4);
+    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 5);
+    assert.match(await page.innerText('#pgDaftar tr:has-text("ar@contoh.local")'), /AR \(faktur & pembayaran pemasok\)/);
     await page.click('#pgDaftar tr.klik:has-text("admin@contoh.local")');
     await page.fill('#uNama', 'Admin Kantor Pusat');
     await page.click('.modal-kaki .btn.primary');

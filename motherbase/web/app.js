@@ -1,5 +1,5 @@
 'use strict';
-/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor, MbKeuangan, MbBank */
+/* global supabase, XLSX, MbAccurate, MbImportBarang, MbOpnameKantor, MbKeuangan, MbBank, MbFaktur */
 // Mother Base — aplikasi web kantor. Tanpa proses build: satu file, supabase-js & SheetJS dari CDN.
 // Semua data dibaca dengan login pengguna; Row Level Security di database yang membatasi akses.
 
@@ -144,8 +144,10 @@ const isStafToko = () => peran() === 'staf_toko';
 const PERAN_TOKO = ['pemilik_toko', 'staf_toko'];
 // Menu Keuangan (neraca, jurnal): owner dan admin kantor
 const isKeuangan = () => ['owner', 'admin_kantor'].includes(peran());
+// AR: hanya Keuangan → Faktur & Pembayaran (faktur pemasok, pembayaran, dan pembagiannya)
+const isAR = () => peran() === 'ar';
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
-const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', staf_toko: 'Staf toko (laporan barang)' };
+const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
 const head = (judul, ket, kanan = '') => `<div class="page-head"><div><h1>${esc(judul)}</h1>${ket ? `<p>${ket}</p>` : ''}</div>${kanan ? `<div class="row">${kanan}</div>` : ''}</div>`;
 const pilihToko = (id, nilai = '', semua = 'Semua toko') => `<select id="${id}" aria-label="Toko">${semua ? `<option value="">${esc(semua)}</option>` : ''}${S.toko.map((t) =>
@@ -231,7 +233,7 @@ const HALAMAN = [
   { id: 'asisten', judul: 'Asisten AI', ikon: '✦', untuk: 'semua' },
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
-const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id)
+const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id) : isAR() ? h.id === 'keuangan'
   : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
   || (h.untuk === 'keuangan' && isKeuangan()));
 
@@ -2579,7 +2581,7 @@ async function hPengguna(el) {
         <label class="f" id="uTokoL">Toko${pilihToko('uToko', u.kode_toko || '', '')}</label></div>
         ${baru ? `<label class="f">Kata sandi sementara<div class="row"><input id="uSandi" value="${acakSandi()}" minlength="8" style="flex:1" autocomplete="off"><button class="btn sm" type="button" id="uAcak">Acak</button></div></label>`
     : `<label class="f">Status<select id="uAktif"><option value="1" ${u.aktif ? 'selected' : ''}>Aktif</option><option value="0" ${u.aktif ? '' : 'selected'}>Nonaktif</option></select></label>`}
-        <p class="muted small" style="margin:0">Owner: semua menu, menyetujui PO, membuat kunci toko. Admin / gudang / purchasing: semua menu kantor. Pemilik toko: hanya data tokonya. Staf toko: hanya Stok &amp; Barang dan laporan Mutasi Item, Penerimaan, Retur tokonya — tanpa penjualan &amp; uang.</p></form>`,
+        <p class="muted small" style="margin:0">Owner: semua menu, menyetujui PO, membuat kunci toko. Admin / gudang / purchasing: semua menu kantor. Pemilik toko: hanya data tokonya. Staf toko: hanya Stok &amp; Barang dan laporan Mutasi Item, Penerimaan, Retur tokonya — tanpa penjualan &amp; uang. AR: hanya Keuangan → Faktur &amp; Pembayaran (mencatat dan membagi pembayaran ke pemasok).</p></form>`,
       onBuka: (m) => {
         const ubah = () => $('#uTokoL', m).classList.toggle('hidden', !PERAN_TOKO.includes($('#uPeran', m).value));
         $('#uPeran', m).addEventListener('change', ubah);
@@ -2745,7 +2747,7 @@ async function hAsisten(el) {
 // ---------------------------------------------------------------- Keuangan (uji coba Pamulang)
 // Neraca, Laba Rugi, Jurnal, Buku Besar, Bank, dan saldo awal. Jurnal penjualan, deposit pesanan, dan mutasi bank dihitung
 // otomatis; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, batal jurnal / upload: owner.
-const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], faktur: ['info', 'Faktur pemasok'], pembayaran: ['info', 'Bayar pemasok'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
 // Rekening bank toko (akun) dan rupiah dengan sen untuk mutasi bank
 const REK_BANK = [['1103', 'BCA'], ['1104', 'BTN']];
 const rpSen = (v) => (v === null || v === undefined || v === '' ? '-' : `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(v))}`);
@@ -2766,15 +2768,19 @@ async function hKeuangan(el) {
     el.innerHTML = `${head('Keuangan')}<div class="card"><div class="kosong">Belum ada toko yang pembukuannya aktif.</div></div>`;
     return;
   }
-  const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '', rek: '', status: 'belum' });
+  const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: isAR() ? 'faktur' : 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '', rek: '', status: 'belum',
+    ap: 'ringkas', apStatus: 'terbuka', apPemasok: '' });
   if (!daftar.some((t) => t.kode_toko === f.toko)) f.toko = daftar[0].kode_toko;
-  const akunList = S.akunKeuangan || (S.akunKeuangan = await rpc('keuangan_daftar_akun'));
+  if (isAR()) f.tab = 'faktur';
+  const akunList = isAR() ? [] : S.akunKeuangan || (S.akunKeuangan = await rpc('keuangan_daftar_akun'));
   const info = () => daftar.find((t) => t.kode_toko === f.toko);
   const labelToko = () => `${f.toko} ${info().nama}`;
   const akunNama = (k) => { const a = akunList.find((x) => x.kode === k); return a ? a.nama : k; };
-  const TAB = [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['pengaturan', 'Saldo awal & pengaturan']];
+  const TAB = isAR() ? [['faktur', 'Faktur & Pembayaran']]
+    : [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['faktur', 'Faktur & Pembayaran'], ['pengaturan', 'Saldo awal & pengaturan']];
 
-  el.innerHTML = `${head('Keuangan', 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone serta mutasi bank yang diupload dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
+  el.innerHTML = `${head('Keuangan', isAR() ? 'Faktur pemasok dari Accurate, pembayaran ke pemasok, dan pembagiannya ke faktur.'
+    : 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone, mutasi bank, serta faktur & pembayaran pemasok dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
     `<select id="kuToko" aria-label="Toko">${daftar.map((t) => `<option value="${esc(t.kode_toko)}" ${t.kode_toko === f.toko ? 'selected' : ''}>${esc(t.kode_toko)} · ${esc(t.nama)}</option>`).join('')}</select>`)}
     ${tabs('kuTab', TAB, f.tab)}
     <div id="kuInfo"></div>
@@ -2785,7 +2791,7 @@ async function hKeuangan(el) {
 
   function tampilInfo() {
     const t = info();
-    $('#kuInfo', el).innerHTML = t.saldo_awal_ada ? ''
+    $('#kuInfo', el).innerHTML = t.saldo_awal_ada || isAR() ? ''
       : `<div class="alert warn" style="margin-bottom:14px">Saldo awal ${esc(t.nama)} per ${esc(fmtTgl(t.tanggal_mulai))} belum diisi. Neraca baru lengkap setelah saldo awal (kas, bank, persediaan, utang) diisi di tab <b>Saldo awal &amp; pengaturan</b>.</div>`;
   }
 
@@ -2811,7 +2817,7 @@ async function hKeuangan(el) {
       k.innerHTML = `${cekNol()}${kontrolPeriode()}${tombolUnduh}`;
       pasangPeriode(el, muat);
     } else if (f.tab === 'jurnal') {
-      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank)</option>
+      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank, faktur)</option>
           <option value="manual">Manual &amp; saldo awal</option></select>${kontrolPeriode()}<button class="btn sm primary" id="kuBaru">Jurnal manual baru</button>${tombolUnduh}`;
       $('#kuSumber', el).value = f.sumber;
       $('#kuSumber', el).addEventListener('change', (e) => { f.sumber = e.target.value; muat(); });
@@ -2835,6 +2841,8 @@ async function hKeuangan(el) {
       $('#kuAturan', el).addEventListener('click', () => daftarAturan());
       $('#kuUpload', el).addEventListener('click', () => formUpload());
       pasangPeriode(el, muat);
+    } else if (f.tab === 'faktur') {
+      kontrolFaktur(k);
     } else {
       k.innerHTML = '';
     }
@@ -2859,6 +2867,7 @@ async function hKeuangan(el) {
       else if (f.tab === 'jurnal') await muatJurnal(box, masih);
       else if (f.tab === 'bukubesar') await muatBukuBesar(box, masih);
       else if (f.tab === 'bank') await muatBank(box, masih);
+      else if (f.tab === 'faktur') await muatFaktur(box, masih);
       else await muatPengaturan(box, masih);
     } catch (e) { if (masih()) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
@@ -3426,6 +3435,501 @@ async function hKeuangan(el) {
     });
   }
 
+  // ================================================================ Faktur & Pembayaran (AR)
+  // Faktur pemasok (export Rincian Faktur dari Accurate) → Utang Usaha; pembayaran ke pemasok dibagi ke faktur (terlama dulu).
+  const AKUN_BAYAR = [['1101', 'Kas Besar (tunai)'], ['1103', 'Bank BCA'], ['1104', 'Bank BTN'], ['3101', 'Dibayar kantor pusat']];
+  const namaAkunBayar = (a) => (AKUN_BAYAR.find(([k]) => k === a) || [a, a])[1];
+  const STATUS_FAKTUR = { belum: ['warn', 'Belum dibayar'], sebagian: ['info', 'Dibayar sebagian'], lunas: ['ok', 'Lunas'] };
+  const pillFaktur = (r) => (r.dibatalkan_at ? '<span class="pill bad">Dibatalkan</span>'
+    : `<span class="pill ${STATUS_FAKTUR[r.status][0]}">${STATUS_FAKTUR[r.status][1]}</span>`);
+  const lewatTempo = (r) => r.jatuh_tempo && r.jatuh_tempo < hariIni() && Number(r.sisa) > 0 && !r.dibatalkan_at;
+  const isiAngka = (v) => (Number(v) ? new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(v)) : '');
+  const bacaIsian = (v) => { const n = MbFaktur.keAngka(String(v || '').trim()); return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN; };
+  let apPemasok = [];
+
+  const pilihPemasokAp = () => `<select id="apPemasokPilih" aria-label="Pemasok"><option value="">Semua pemasok</option>
+    ${apPemasok.map((p) => `<option value="${p.id}" ${String(p.id) === String(f.apPemasok) ? 'selected' : ''}>${esc(p.nama)}</option>`).join('')}</select>`;
+
+  function kontrolFaktur(k) {
+    k.innerHTML = `<select id="apLihat" aria-label="Tampilan"><option value="ringkas">Ringkasan per pemasok</option><option value="faktur">Daftar faktur</option>
+        <option value="bayar">Daftar pembayaran</option></select><span id="apFilter" class="row" style="gap:6px"></span>
+      <button class="btn sm" id="apUpload">Upload faktur</button><button class="btn sm primary" id="apBayar">Catat pembayaran</button>${tombolUnduh}`;
+    $('#apLihat', el).value = f.ap;
+    $('#apLihat', el).addEventListener('change', (e) => { f.ap = e.target.value; filterFaktur(); muat(); });
+    $('#apUpload', el).addEventListener('click', () => formUploadFaktur());
+    $('#apBayar', el).addEventListener('click', () => formBayar());
+    filterFaktur();
+  }
+
+  function filterFaktur() {
+    const box = $('#apFilter', el);
+    if (!box) return;
+    if (f.ap === 'faktur') {
+      box.innerHTML = `<select id="apStatus" aria-label="Status faktur"><option value="terbuka">Belum lunas</option><option value="lunas">Lunas</option>
+        <option value="semua">Semua faktur</option><option value="batal">Dibatalkan</option></select>${pilihPemasokAp()}`;
+      $('#apStatus', el).value = f.apStatus;
+      $('#apStatus', el).addEventListener('change', (e) => { f.apStatus = e.target.value; muat(); });
+    } else if (f.ap === 'bayar') {
+      box.innerHTML = `${pilihPemasokAp()}${kontrolPeriode()}`;
+      pasangPeriode(el, muat);
+    } else box.innerHTML = '';
+    const ps = $('#apPemasokPilih', el);
+    if (ps) ps.addEventListener('change', (e) => { f.apPemasok = e.target.value; muat(); });
+  }
+
+  async function muatFaktur(box, masih) {
+    const pem = f.apPemasok ? Number(f.apPemasok) : null;
+    const p = periode();
+    const [ring, rows] = await Promise.all([
+      rpc('keuangan_ap_ringkas', { p_kode_toko: f.toko }),
+      f.ap === 'faktur' ? rpc('keuangan_ap_faktur', { p_kode_toko: f.toko, p_status: f.apStatus, p_pemasok_id: pem })
+        : f.ap === 'bayar' ? rpc('keuangan_ap_pembayaran', { p_kode_toko: f.toko, p_dari: p.dari, p_sampai: p.sampai, p_pemasok_id: pem }) : null,
+    ]);
+    if (!masih()) return;
+    const baru = JSON.stringify(ring.semua_pemasok) !== JSON.stringify(apPemasok);
+    apPemasok = ring.semua_pemasok;
+    if (baru && $('#apPemasokPilih', el)) $('#apPemasokPilih', el).outerHTML = pilihPemasokAp();
+    const ps = $('#apPemasokPilih', el);
+    if (baru && ps) ps.addEventListener('change', (e) => { f.apPemasok = e.target.value; muat(); });
+    $('#kuJudul', el).textContent = `${{ ringkas: 'Utang pemasok', faktur: 'Faktur pemasok', bayar: 'Pembayaran ke pemasok' }[f.ap]} ${labelToko()}`;
+    const bank = ring.bank_belum_dicatat ? `<div class="alert warn" style="margin-bottom:12px">${num(ring.bank_belum_dicatat)} transfer keluar di mutasi bank
+        sudah berakun Utang Usaha tetapi belum dicatat sebagai pembayaran ke pemasok. <button class="btn sm" id="apDariBank">Catat dari mutasi bank</button></div>` : '';
+    if (f.ap === 'ringkas') tampilRingkasAp(box, ring, bank);
+    else if (f.ap === 'faktur') tampilDaftarFaktur(box, rows, bank);
+    else tampilDaftarBayar(box, rows, bank, p);
+    const b = $('#apDariBank', box);
+    if (b) b.addEventListener('click', () => formBayar({ dariBank: true }));
+  }
+
+  function tampilRingkasAp(box, ring, bank) {
+    const ps = ring.pemasok;
+    const jml = (key) => ps.reduce((s, x) => s + Number(x[key]), 0);
+    const KOL = [['faktur_terbuka', 'Faktur belum lunas', false], ['sisa', 'Sisa tagihan', true], ['u0_30', '0–30 hari', true], ['u31_60', '31–60 hari', true],
+      ['u61_90', '61–90 hari', true], ['u90', '> 90 hari', true], ['lewat_tempo', 'Lewat jatuh tempo', true], ['belum_dibagi', 'Bayar belum dibagi', true],
+      ['hutang_bersih', 'Hutang bersih', true]];
+    const sel = (x, [key, , uang]) => {
+      const v = Number(x[key]);
+      if (!uang) return num(v);
+      if (key === 'lewat_tempo' && v > 0) return `<span class="pill bad">${rp(v)}</span>`;
+      if (key === 'hutang_bersih' && v < 0) return `<span class="pill info" title="Pembayaran lebih dari tagihan (uang muka ke pemasok)">${rp(v)}</span>`;
+      return v ? rp(v) : '<span class="muted">-</span>';
+    };
+    $('#kuSub', el).textContent = `per ${fmtTgl(ring.per)} · ${num(ps.length)} pemasok · hutang bersih ${rp(jml('hutang_bersih'))} · umur dihitung dari tanggal faktur`;
+    let cocok = '';
+    if (ring.keuangan) {
+      const selisih = Number(ring.utang_buku) - jml('hutang_bersih');
+      const selisihAwal = Number(ring.saldo_awal_utang) - Number(ring.utang_per_mulai);
+      const pil = (n) => (Math.abs(n) < 0.005 ? '<span class="pill ok">Cocok</span>' : '<span class="pill warn">Belum cocok</span>');
+      cocok = `<div class="grid g2" style="margin-top:14px">
+        <div class="card" style="margin:0"><h3 style="margin-top:0">Cocokkan dengan buku</h3><table class="tbl"><tbody>
+          <tr><td>Saldo buku Utang Usaha (2101)</td><td class="num">${rp(ring.utang_buku)}</td></tr>
+          <tr><td>Hutang bersih dari faktur &amp; pembayaran</td><td class="num">${rp(jml('hutang_bersih'))}</td></tr>
+          <tr><td><b>Selisih</b></td><td class="num"><b>${rp(selisih)}</b> ${pil(selisih)}</td></tr></tbody></table>
+          <p class="muted small" style="margin-bottom:0">Selisih biasanya karena saldo awal Utang Usaha belum sama dengan utang per tanggal mulai, transfer ke pemasok
+            di mutasi bank belum dicatat sebagai pembayaran, atau ada jurnal manual ke akun 2101.</p></div>
+        <div class="card" style="margin:0"><h3 style="margin-top:0">Saldo awal Utang Usaha</h3><table class="tbl"><tbody>
+          <tr><td>Utang per ${esc(fmtTgl(ring.tanggal_mulai))} (faktur − pembayaran sebelum tanggal itu)</td><td class="num">${rp(ring.utang_per_mulai)}</td></tr>
+          <tr><td>Saldo awal Utang Usaha yang diisi</td><td class="num">${rp(ring.saldo_awal_utang)}</td></tr>
+          <tr><td><b>Selisih</b></td><td class="num"><b>${rp(selisihAwal)}</b> ${pil(selisihAwal)}</td></tr></tbody></table>
+          <p class="muted small" style="margin-bottom:0">Faktur dan pembayaran sebelum tanggal mulai tidak dijurnal; nilainya masuk lewat saldo awal
+            (tab <b>Saldo awal &amp; pengaturan</b>).</p></div></div>`;
+    }
+    const up = ring.upload;
+    box.innerHTML = `${bank}${ps.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Pemasok</th>${KOL.map(([, j]) => `<th class="num">${esc(j)}</th>`).join('')}</tr></thead>
+        <tbody id="apRingkas">${ps.map((x, i) => `<tr class="klik" data-i="${i}" tabindex="0" title="Lihat fakturnya"><td><b>${esc(x.nama)}</b></td>
+          ${KOL.map((c) => `<td class="num">${sel(x, c)}</td>`).join('')}</tr>`).join('')}
+        <tr><td><b>Jumlah</b></td>${KOL.map(([key, , uang]) => `<td class="num"><b>${uang ? rp(jml(key)) : num(jml(key))}</b></td>`).join('')}</tr></tbody></table></div>`
+      : '<div class="kosong">Belum ada faktur pemasok. Klik <b>Upload faktur</b> untuk memasukkan export Rincian Faktur dari Accurate.</div>'}
+      ${cocok}
+      <h3 style="margin:18px 0 6px">Riwayat upload faktur</h3>
+      ${up.length ? tabel([{ k: 'diupload_at', judul: 'Diupload', fmt: (v, r) => `${esc(fmtWaktu(v))}${r.oleh ? `<div class="muted small">${esc(r.oleh)}</div>` : ''}` },
+        { k: 'jenis', judul: 'Laporan', fmt: (v, r) => `Rincian Faktur ${v === 'penjualan' ? 'Penjualan' : 'Pembelian'}${r.perusahaan ? `<div class="muted small">${esc(r.perusahaan)}</div>` : ''}` },
+        { k: 'nama_file', judul: 'File' }, { k: 'baru', judul: 'Faktur baru', num: true, fmt: (v, r) => `${num(v)} / ${num(r.jumlah)}` }], up)
+        : '<div class="kosong">Belum ada upload.</div>'}`;
+    const tb = $('#apRingkas', box);
+    if (tb) {
+      const buka = (tr) => { const x = ps[Number(tr.dataset.i)]; if (!x) return; f.ap = 'faktur'; f.apStatus = 'terbuka'; f.apPemasok = String(x.id); tampil(); };
+      tb.addEventListener('click', (e) => { const tr = e.target.closest('tr.klik'); if (tr) buka(tr); });
+      tb.addEventListener('keydown', (e) => { const tr = e.target.closest('tr.klik'); if (tr && e.key === 'Enter') buka(tr); });
+    }
+    unduh = () => unduhXlsxAoa(`Utang_pemasok_${f.toko}_${ring.per}.xlsx`, [['Utang pemasok', [
+      ['Pemasok', ...KOL.map(([, j]) => j)], ...ps.map((x) => [x.nama, ...KOL.map(([key]) => Number(x[key]))]),
+      ['Jumlah', ...KOL.map(([key]) => jml(key))]], [34, 12, 16, 15, 15, 15, 15, 16, 16, 16]]]);
+  }
+
+  function tampilDaftarFaktur(box, rows, bank) {
+    const sisa = rows.reduce((s, r) => s + Number(r.sisa), 0);
+    const total = rows.reduce((s, r) => s + Number(r.total), 0);
+    $('#kuSub', el).textContent = `${{ terbuka: 'Belum lunas', lunas: 'Lunas', semua: 'Semua faktur', batal: 'Dibatalkan' }[f.apStatus]} · ${num(rows.length)} faktur · total ${rp(total)}${f.apStatus === 'batal' ? '' : ` · sisa ${rp(sisa)}`}`;
+    box.innerHTML = `${bank}<div id="apDaftar">${tabel([
+      { k: 'tanggal', judul: 'Tanggal', fmt: (v, r) => `${esc(fmtTgl(v))}${r.sebelum_mulai ? '<div class="muted small">sebelum pembukuan</div>' : ''}` },
+      { k: 'nomor', judul: 'Nomor', fmt: (v) => `<span class="mono">${esc(v)}</span>` },
+      { k: 'pemasok', judul: 'Pemasok' },
+      { k: 'jatuh_tempo', judul: 'Jatuh tempo', fmt: (v, r) => (v ? (lewatTempo(r) ? `<span class="pill bad">${esc(fmtTgl(v))}</span>` : esc(fmtTgl(v))) : '<span class="muted">-</span>') },
+      { k: 'total', judul: 'Total', num: true, fmt: (v) => rpSen(v) },
+      { k: 'dibayar', judul: 'Dibayar', num: true, fmt: (v) => (Number(v) ? rpSen(v) : '<span class="muted">-</span>') },
+      { k: 'sisa', judul: 'Sisa', num: true, fmt: (v, r) => (r.dibatalkan_at ? '' : `<b>${rpSen(v)}</b>`) },
+      { k: 'status', judul: 'Status', fmt: (v, r) => `${pillFaktur(r)}${r.dibatalkan_at && r.alasan_batal ? `<div class="muted small">${esc(r.alasan_batal)}</div>` : ''}` },
+    ], rows, { klik: true, kosong: f.apStatus === 'terbuka' ? 'Tidak ada faktur yang belum lunas.' : 'Tidak ada faktur.' })}</div>`;
+    onBaris($('#apDaftar', box), rows, (r) => detailFaktur(r.id));
+    unduh = () => unduhXlsxAoa(`Faktur_pemasok_${f.toko}_${f.apStatus}.xlsx`, [['Faktur', [
+      ['Tanggal', 'Nomor', 'Pemasok', 'Pelanggan', 'Jatuh tempo', 'Subtotal', 'Diskon', 'Biaya', 'PPN', 'Total', 'Dibayar', 'Sisa', 'Status'],
+      ...rows.map((r) => [r.tanggal, r.nomor, r.pemasok, r.pelanggan || '', r.jatuh_tempo || '', Number(r.subtotal), Number(r.diskon), Number(r.biaya),
+        Number(r.pajak), Number(r.total), Number(r.dibayar), Number(r.sisa), r.dibatalkan_at ? 'Dibatalkan' : STATUS_FAKTUR[r.status][1]]),
+    ], [11, 20, 28, 22, 11, 14, 12, 12, 12, 14, 14, 14, 16]]]);
+  }
+
+  function tampilDaftarBayar(box, rows, bank, p) {
+    const aktif = rows.filter((y) => !y.dibatalkan_at);
+    $('#kuSub', el).textContent = `${fmtTgl(p.dari)} – ${fmtTgl(p.sampai)} · ${num(aktif.length)} pembayaran · ${rp(aktif.reduce((s, y) => s + Number(y.jumlah), 0))}`
+      + ` · belum dibagi ${rp(aktif.reduce((s, y) => s + Number(y.belum), 0))}`;
+    box.innerHTML = `${bank}${rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tanggal</th><th>Pemasok</th><th>Dari</th><th class="num">Jumlah</th>
+        <th>Dibagi ke faktur</th><th class="num">Belum dibagi</th><th></th></tr></thead><tbody id="apBayarBaris">
+      ${rows.map((y, i) => `<tr${y.dibatalkan_at ? ' style="opacity:.6"' : ''}>
+        <td style="white-space:nowrap">${esc(fmtTgl(y.tanggal))}${y.oleh ? `<div class="muted small">${esc(y.oleh)}</div>` : ''}</td>
+        <td>${esc(y.pemasok)}${y.keterangan ? `<div class="muted small">${esc(y.keterangan)}</div>` : ''}</td>
+        <td>${esc(y.akun_nama)}${y.bank_mutasi_id ? `<div class="muted small">mutasi bank: ${esc(y.bank_keterangan || '')}</div>`
+          : ['1103', '1104'].includes(y.akun) && !y.dibatalkan_at ? '<div class="small"><span class="pill warn">belum dicocokkan dengan mutasi</span></div>' : ''}</td>
+        <td class="num">${rpSen(y.jumlah)}</td>
+        <td>${y.bagi.filter((g) => !g.dibatalkan_at).map((g) => `<div class="small" style="white-space:nowrap"><span class="mono">${esc(g.nomor)}</span> ${rpSen(g.jumlah)}
+            ${y.dibatalkan_at ? '' : `<button class="btn ghost sm" data-batal-bagi="${g.id}" title="Batalkan pembagian ini" aria-label="Batalkan pembagian ke ${esc(g.nomor)}">✕</button>`}</div>`).join('')
+          || '<span class="muted small">-</span>'}</td>
+        <td class="num">${Number(y.belum) ? `<span class="pill warn">${rpSen(y.belum)}</span>` : ''}</td>
+        <td style="white-space:nowrap">${y.dibatalkan_at ? `<span class="pill bad">Dibatalkan</span><div class="muted small">${esc(y.alasan_batal || '')}</div>`
+          : `${Number(y.belum) ? `<button class="btn sm primary" data-bagi="${i}">Bagi ke faktur</button> ` : ''}${['1103', '1104'].includes(y.akun) && !y.bank_mutasi_id ? `<button class="btn sm" data-hubung="${i}">Cocokkan mutasi</button> ` : ''}${isKeuangan() ? `<button class="btn sm danger" data-batal-bayar="${i}">Batalkan</button>` : ''}`}</td></tr>`).join('')}
+      </tbody></table></div>`
+      : '<div class="kosong">Tidak ada pembayaran di periode ini. Klik <b>Catat pembayaran</b>.</div>'}
+      <p class="muted small">Pembayaran dari Bank BCA / BTN yang dicatat manual sebaiknya dicocokkan dengan baris mutasinya setelah mutasi bank diupload,
+        supaya tidak dijurnal dua kali (baris mutasi berakun Utang Usaha sudah menjurnal pembayaran itu).</p>`;
+    const tb = $('#apBayarBaris', box);
+    if (tb) {
+      tb.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        if (b.dataset.bagi) formBagi(rows[Number(b.dataset.bagi)]);
+        else if (b.dataset.hubung) hubungMutasi(rows[Number(b.dataset.hubung)]);
+        else if (b.dataset.batalBayar) {
+          const y = rows[Number(b.dataset.batalBayar)];
+          mintaAlasan('Batalkan pembayaran', `${esc(fmtTgl(y.tanggal))} · ${esc(y.pemasok)} · ${rpSen(y.jumlah)}. Pembagiannya ke faktur ikut dibatalkan.`,
+            'Batalkan pembayaran', (alasan) => rpc('keuangan_ap_batal_bayar', { p_pembayaran_id: y.id, p_alasan: alasan }), 'Pembayaran dibatalkan.');
+        } else if (b.dataset.batalBagi) {
+          mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain.', 'Batalkan pembagian',
+            (alasan) => rpc('keuangan_ap_batal_bagi', { p_bagi_id: Number(b.dataset.batalBagi), p_alasan: alasan }), 'Pembagian dibatalkan.');
+        }
+      });
+    }
+    unduh = () => unduhXlsxAoa(`Pembayaran_pemasok_${f.toko}_${p.dari}_${p.sampai}.xlsx`, [['Pembayaran', [
+      ['Tanggal', 'Pemasok', 'Dari', 'Jumlah', 'Dibagi', 'Belum dibagi', 'Faktur', 'Keterangan', 'Dicatat oleh', 'Status'],
+      ...rows.map((y) => [y.tanggal, y.pemasok, y.akun_nama, Number(y.jumlah), Number(y.dibagi), Number(y.belum),
+        y.bagi.filter((g) => !g.dibatalkan_at).map((g) => `${g.nomor} (${g.jumlah})`).join(', '), y.keterangan || '', y.oleh || '',
+        y.dibatalkan_at ? `Dibatalkan: ${y.alasan_batal || ''}` : '']),
+    ], [11, 28, 18, 15, 15, 15, 40, 30, 16, 20]]]);
+  }
+
+  // Modal alasan untuk pembatalan; fn(alasan) menjalankan RPC-nya
+  function mintaAlasan(judul, ket, label, fn, pesan, lanjut = muat) {
+    modal({
+      judul,
+      isi: `<p style="margin-top:0">${ket}</p><label class="f">Alasan<input id="apAlasan" placeholder="mis. salah pemasok, salah jumlah"></label>`,
+      aksi: [{ label: 'Tutup' }, { label, kelas: 'danger', onClick: async ({ tutup, el: m }) => {
+        const alasan = $('#apAlasan', m).value.trim();
+        if (!alasan) { toast('Isi alasannya dulu.', 'bad'); return; }
+        await fn(alasan);
+        tutup(); toast(pesan); lanjut();
+      } }],
+    });
+  }
+
+  async function detailFaktur(id) {
+    let d;
+    try { d = await rpc('keuangan_ap_faktur_detail', { p_faktur_id: id }); } catch (e) { toast(pesanError(e), 'bad'); return; }
+    const sisa = Number(d.total) - Number(d.dibayar);
+    const status = d.dibatalkan_at ? null : Number(d.dibayar) === 0 ? 'belum' : sisa > 0 ? 'sebagian' : 'lunas';
+    const bagiAktif = d.bagi.filter((g) => !g.dibatalkan_at);
+    const m = modal({
+      judul: `Faktur ${d.nomor}`, lebar: true,
+      isi: `<table class="tbl" style="margin-bottom:12px"><tbody>
+          <tr><td>Pemasok</td><td><b>${esc(d.pemasok)}</b>${d.pelanggan ? ` · pelanggan di Accurate: ${esc(d.pelanggan)}` : ''}</td></tr>
+          <tr><td>Tanggal · jatuh tempo</td><td>${esc(fmtTgl(d.tanggal))} · ${d.jatuh_tempo ? esc(fmtTgl(d.jatuh_tempo)) : '-'}</td></tr>
+          ${d.no_pengiriman || d.no_pajak ? `<tr><td>No. pengiriman · faktur pajak</td><td>${esc(d.no_pengiriman || '-')} · ${esc(d.no_pajak || '-')}</td></tr>` : ''}
+          <tr><td>Subtotal · diskon · biaya · PPN</td><td>${rpSen(d.subtotal)} · ${rpSen(d.diskon)} · ${rpSen(d.biaya)} · ${rpSen(d.pajak)}</td></tr>
+          <tr><td>Total · dibayar · sisa</td><td><b>${rpSen(d.total)}</b> · ${rpSen(d.dibayar)} · <b>${rpSen(sisa)}</b>
+            ${d.dibatalkan_at ? pillFaktur(d) : pillFaktur({ status })}</td></tr>
+          ${d.dibatalkan_at ? `<tr><td>Dibatalkan</td><td>${esc(fmtWaktu(d.dibatalkan_at))} · ${esc(d.alasan_batal || '')}</td></tr>` : ''}
+        </tbody></table>
+        <h3 style="margin:0 0 6px">Barang</h3>
+        ${tabel([{ k: 'sku', judul: 'SKU', fmt: (v, r) => `<span class="mono">${esc(v)}</span>${r.dikenal ? '' : ' <span class="pill warn">tidak ada di master</span>'}` },
+          { k: 'nama', judul: 'Nama' }, { k: 'qty', judul: 'Qty', num: true, fmt: (v) => num(v, 3) },
+          { k: 'satuan', judul: 'Satuan', fmt: (v, r) => `${esc(v || '-')}${r.satuan_master && v ? ' <span class="muted small">(master)</span>' : ''}` },
+          { k: 'harga', judul: 'Harga', num: true, fmt: (v) => (v === null ? '' : rpSen(v)) },
+          { k: 'diskon', judul: 'Diskon', num: true, fmt: (v) => (Number(v) ? rpSen(v) : '') }, { k: 'total', judul: 'Total', num: true, fmt: (v) => rpSen(v) }], d.barang)}
+        <h3 style="margin:14px 0 6px">Pembayaran</h3>
+        ${d.bagi.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tanggal bayar</th><th>Dari</th><th class="num">Jumlah</th><th>Dicatat</th><th></th></tr></thead><tbody>
+          ${d.bagi.map((g) => `<tr${g.dibatalkan_at ? ' style="opacity:.6"' : ''}><td>${esc(fmtTgl(g.tanggal))}</td><td>${esc(namaAkunBayar(g.akun))}</td>
+            <td class="num">${rpSen(g.jumlah)}</td><td>${esc(g.oleh || '')}<div class="muted small">${esc(fmtWaktu(g.dibuat_at))}</div></td>
+            <td>${g.dibatalkan_at ? `<span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(g.alasan_batal || '')}</span>`
+              : `<button class="btn sm" data-batal-bagi="${g.id}">Batalkan pembagian</button>`}</td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="kosong">Belum ada pembayaran untuk faktur ini.</div>'}`,
+      aksi: [{ label: 'Tutup' },
+        ...(isKeuangan() && !d.dibatalkan_at ? [{ label: 'Batalkan faktur', kelas: 'danger', onClick: async ({ tutup }) => {
+          if (bagiAktif.length) { toast('Faktur ini sudah dibayar. Batalkan dulu pembagian pembayarannya.', 'bad'); return; }
+          tutup();
+          mintaAlasan(`Batalkan faktur ${d.nomor}`, 'Faktur tidak dihitung lagi sebagai utang dan tidak dijurnal. Bila faktur diubah di Accurate, upload ulang file-nya setelah dibatalkan.',
+            'Batalkan faktur', (alasan) => rpc('keuangan_ap_batal_faktur', { p_faktur_id: d.id, p_alasan: alasan }), 'Faktur dibatalkan.');
+        } }] : [])],
+    });
+    m.el.querySelectorAll('[data-batal-bagi]').forEach((b) => b.addEventListener('click', () => {
+      m.tutup();
+      mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain.', 'Batalkan pembagian',
+        (alasan) => rpc('keuangan_ap_batal_bagi', { p_bagi_id: Number(b.dataset.batalBagi), p_alasan: alasan }), 'Pembagian dibatalkan.');
+    }));
+  }
+
+  // Tabel faktur belum lunas satu pemasok dengan isian "dibayar sekarang". jumlahFn() = uang yang boleh dibagi.
+  function isianBagi(box, faktur, jumlahFn) {
+    box.innerHTML = faktur.length ? `<div class="row" style="margin:6px 0">
+        <button class="btn sm" type="button" data-otomatis>Isi otomatis (terlama dulu)</button><button class="btn sm ghost" type="button" data-kosong>Kosongkan</button>
+        <span class="small" data-info></span></div>
+      <div class="tbl-wrap" style="max-height:300px;overflow:auto"><table class="tbl"><thead><tr><th>Tanggal</th><th>Nomor</th><th>Jatuh tempo</th>
+        <th class="num">Sisa tagihan</th><th class="num">Dibayar sekarang</th></tr></thead><tbody>
+        ${faktur.map((x, i) => `<tr><td>${esc(fmtTgl(x.tanggal))}</td><td class="mono">${esc(x.nomor)}</td>
+          <td>${x.jatuh_tempo ? (lewatTempo(x) ? `<span class="pill bad">${esc(fmtTgl(x.jatuh_tempo))}</span>` : esc(fmtTgl(x.jatuh_tempo))) : '-'}</td>
+          <td class="num">${rpSen(x.sisa)}</td><td class="num"><input class="apBagi" data-i="${i}" inputmode="decimal" style="width:140px;text-align:right"
+            aria-label="Dibayar untuk faktur ${esc(x.nomor)}"></td></tr>`).join('')}
+      </tbody></table></div>`
+      : '<div class="kosong">Pemasok ini tidak punya faktur yang belum lunas. Pembayaran tetap bisa dicatat dan dibagi nanti.</div>';
+    const inputs = () => $$('.apBagi', box);
+    const daftar = () => inputs().map((inp, i) => ({ faktur_id: faktur[i].id, jumlah: bacaIsian(inp.value), inp, x: faktur[i] }));
+    const hitung = () => {
+      const info = box.querySelector('[data-info]');
+      if (!info) return;
+      let salah = false;
+      let total = 0;
+      for (const b of daftar()) {
+        const v = b.inp.value.trim() ? b.jumlah : 0;
+        const keliru = Number.isNaN(v) || v < 0 || v > Number(b.x.sisa) + 0.001;
+        b.inp.style.borderColor = keliru ? 'var(--bad, #c0392b)' : '';
+        salah = salah || keliru;
+        if (!keliru) total += v;
+      }
+      const jml = jumlahFn();
+      const sisa = Math.round((jml - total) * 100) / 100;
+      info.innerHTML = `Dibagi <b>${rpSen(total)}</b>${jml ? ` dari ${rpSen(jml)} · ${sisa < 0 ? `<span class="pill bad">lebih ${rpSen(-sisa)}</span>`
+        : sisa > 0 ? `sisa belum dibagi ${rpSen(sisa)}` : '<span class="pill ok">habis dibagi</span>'}` : ''}${salah ? ' · <span class="pill bad">ada isian melebihi sisa tagihan</span>' : ''}`;
+    };
+    if (faktur.length) {
+      box.querySelector('[data-otomatis]').addEventListener('click', () => {
+        const u = MbFaktur.usulBagi(jumlahFn(), faktur.map((x) => ({ id: x.id, tanggal: x.tanggal, jatuh_tempo: x.jatuh_tempo, no: x.nomor, sisa: Number(x.sisa) })));
+        const peta = new Map(u.bagi.map((b) => [b.faktur_id, b.jumlah]));
+        inputs().forEach((inp, i) => { inp.value = isiAngka(peta.get(faktur[i].id) || 0); });
+        hitung();
+      });
+      box.querySelector('[data-kosong]').addEventListener('click', () => { inputs().forEach((inp) => { inp.value = ''; }); hitung(); });
+      box.addEventListener('input', (e) => { if (e.target.classList.contains('apBagi')) hitung(); });
+      hitung();
+    }
+    return {
+      hitung,
+      // Daftar { faktur_id, jumlah } yang diisi; melempar galat bila isian tidak benar
+      bagi() {
+        const out = [];
+        for (const b of daftar()) {
+          if (!b.inp.value.trim()) continue;
+          if (Number.isNaN(b.jumlah) || b.jumlah < 0) throw new Error(`Isian faktur ${b.x.nomor} bukan angka.`);
+          if (b.jumlah > Number(b.x.sisa) + 0.001) throw new Error(`Isian faktur ${b.x.nomor} melebihi sisa tagihannya.`);
+          if (b.jumlah > 0) out.push({ faktur_id: b.faktur_id, jumlah: b.jumlah });
+        }
+        const total = out.reduce((s, b) => s + b.jumlah, 0);
+        if (total > jumlahFn() + 0.001) throw new Error('Jumlah yang dibagi melebihi jumlah pembayaran.');
+        return out;
+      },
+    };
+  }
+
+  const fakturTerbuka = (pemasokId) => rpc('keuangan_ap_faktur', { p_kode_toko: f.toko, p_status: 'terbuka', p_pemasok_id: pemasokId })
+    .then((r) => r.sort((a, b) => String(a.jatuh_tempo || a.tanggal).localeCompare(String(b.jatuh_tempo || b.tanggal)) || String(a.tanggal).localeCompare(String(b.tanggal))));
+
+  async function formBayar({ dariBank = false } = {}) {
+    let calon = [];
+    try { calon = await rpc('keuangan_ap_bank_calon', { p_kode_toko: f.toko }); } catch (e) { toast(pesanError(e), 'bad'); return; }
+    let isian = null;
+    let urutF = 0;
+    const mutasi = (v) => (String(v).startsWith('M:') ? calon.find((c) => `M:${c.id}` === v) : null);
+    modal({
+      judul: `Catat pembayaran ke pemasok · ${labelToko()}`, lebar: true,
+      isi: `<div class="form">
+          <div class="grid g2">
+            <label class="f">Dibayar dari<select id="byAkun">
+              ${AKUN_BAYAR.map(([a, n]) => `<option value="${a}">${esc(n)}</option>`).join('')}
+              ${calon.length ? `<optgroup label="Transfer di mutasi bank (berakun Utang Usaha)">${calon.map((c) => `<option value="M:${c.id}">${esc(fmtTgl(c.tanggal))} · Bank ${esc(c.bank)}
+                · ${esc(rpSen(c.jumlah))} · ${esc(String(c.keterangan).slice(0, 50))}</option>`).join('')}</optgroup>` : ''}</select></label>
+            <label class="f">Pemasok<select id="byPemasok"><option value="">Pilih pemasok…</option>
+              ${apPemasok.map((p) => `<option value="${p.id}" ${String(p.id) === String(f.apPemasok) ? 'selected' : ''}>${esc(p.nama)}</option>`).join('')}</select></label>
+            <label class="f">Tanggal bayar<input type="date" id="byTgl" value="${hariIni()}" max="${hariIni()}"></label>
+            <label class="f">Jumlah<input id="byJml" inputmode="decimal" placeholder="mis. 1.500.000"></label>
+          </div>
+          <label class="f">Keterangan<input id="byKet" maxlength="300" placeholder="mis. tunai ke sales, giro no. …"></label>
+          <p class="muted small" id="byCatatan" style="margin:0"></p>
+          <div><b>Bagi ke faktur</b> <span class="muted small">(boleh dikosongkan dan dibagi nanti)</span><div id="byFaktur"><div class="kosong">Pilih pemasoknya dulu.</div></div></div>
+        </div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan pembayaran', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        const pemasok = $('#byPemasok', m).value;
+        if (!pemasok) { toast('Pilih pemasoknya dulu.', 'bad'); return; }
+        const sumber = $('#byAkun', m).value;
+        const c = mutasi(sumber);
+        const jumlah = c ? Number(c.jumlah) : bacaIsian($('#byJml', m).value);
+        if (!c && !(jumlah > 0)) { toast('Isi jumlah pembayaran.', 'bad'); return; }
+        const bagi = isian ? isian.bagi() : [];
+        const p = { pemasok_id: Number(pemasok), keterangan: $('#byKet', m).value.trim(), bagi };
+        if (c) p.bank_mutasi_id = c.id;
+        else Object.assign(p, { akun: sumber, tanggal: $('#byTgl', m).value, jumlah });
+        await rpc('keuangan_ap_catat_bayar', { p_kode_toko: f.toko, p });
+        const dibagi = bagi.reduce((s, b) => s + b.jumlah, 0);
+        tutup();
+        toast(dibagi < jumlah - 0.001 ? `Pembayaran dicatat. ${rpSen(jumlah - dibagi)} belum dibagi ke faktur.` : 'Pembayaran dicatat dan dibagi ke faktur.');
+        muat();
+      } }],
+      onBuka: (m) => {
+        const jumlahNow = () => { const c = mutasi($('#byAkun', m).value); return c ? Number(c.jumlah) : (bacaIsian($('#byJml', m).value) || 0); };
+        const ubahSumber = () => {
+          const c = mutasi($('#byAkun', m).value);
+          $('#byTgl', m).disabled = !!c;
+          $('#byJml', m).disabled = !!c;
+          if (c) { $('#byTgl', m).value = c.tanggal; $('#byJml', m).value = isiAngka(c.jumlah); }
+          const a = c ? c.akun : $('#byAkun', m).value;
+          $('#byCatatan', m).innerHTML = c ? 'Tanggal dan jumlah mengikuti mutasi bank. Jurnalnya sudah dibuat dari baris mutasi itu (tidak dijurnal dua kali).'
+            : a === '3101' ? 'Dibayar oleh kantor pusat: utang toko berkurang dan dicatat sebagai modal dari kantor pusat.'
+              : ['1103', '1104'].includes(a) ? 'Setelah mutasi bank diupload dan transfernya diberi akun Utang Usaha, cocokkan pembayaran ini dengan baris mutasinya, atau pilih langsung barisnya di daftar di atas.'
+                : 'Dibayar tunai dari Kas Besar.';
+          if (isian) isian.hitung();
+        };
+        const muatFakturPemasok = async () => {
+          const id = $('#byPemasok', m).value;
+          const box = $('#byFaktur', m);
+          isian = null;
+          if (!id) { box.innerHTML = '<div class="kosong">Pilih pemasoknya dulu.</div>'; return; }
+          const n = ++urutF;
+          box.innerHTML = '<div class="kosong">Memuat faktur…</div>';
+          try {
+            const rows = await fakturTerbuka(Number(id));
+            if (n !== urutF) return;
+            isian = isianBagi(box, rows, jumlahNow);
+          } catch (e) { box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
+        };
+        $('#byAkun', m).addEventListener('change', ubahSumber);
+        $('#byPemasok', m).addEventListener('change', muatFakturPemasok);
+        $('#byJml', m).addEventListener('input', () => { if (isian) isian.hitung(); });
+        if (dariBank && calon.length) $('#byAkun', m).value = `M:${calon[0].id}`;
+        ubahSumber();
+        if ($('#byPemasok', m).value) muatFakturPemasok();
+      },
+    });
+  }
+
+  async function formBagi(y) {
+    let rows;
+    try { rows = await fakturTerbuka(y.pemasok_id); } catch (e) { toast(pesanError(e), 'bad'); return; }
+    let isian = null;
+    modal({
+      judul: `Bagi pembayaran ke faktur · ${y.pemasok}`, lebar: true,
+      isi: `<p style="margin-top:0">${esc(fmtTgl(y.tanggal))} · ${esc(y.akun_nama)} · ${rpSen(y.jumlah)} · <b>belum dibagi ${rpSen(y.belum)}</b></p><div id="bgFaktur"></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan pembagian', kelas: 'primary', onClick: async ({ tutup }) => {
+        const bagi = isian.bagi();
+        if (!bagi.length) { toast('Isi jumlah untuk faktur yang dibayar.', 'bad'); return; }
+        await rpc('keuangan_ap_bagi', { p_pembayaran_id: y.id, p_bagi: bagi });
+        tutup(); toast('Pembagian disimpan.'); muat();
+      } }],
+      onBuka: (m) => { isian = isianBagi($('#bgFaktur', m), rows, () => Number(y.belum)); },
+    });
+  }
+
+  async function hubungMutasi(y) {
+    let calon;
+    try { calon = await rpc('keuangan_ap_bank_calon', { p_kode_toko: f.toko }); } catch (e) { toast(pesanError(e), 'bad'); return; }
+    const cocok = calon.filter((c) => c.akun === y.akun && Math.abs(Number(c.jumlah) - Number(y.jumlah)) < 0.005);
+    modal({
+      judul: 'Cocokkan dengan mutasi bank', lebar: true,
+      isi: `<p style="margin-top:0">${esc(fmtTgl(y.tanggal))} · ${esc(y.pemasok)} · ${esc(y.akun_nama)} · <b>${rpSen(y.jumlah)}</b></p>
+        ${cocok.length ? `<p class="muted small">Pilih baris transfer keluar yang sama. Tanggal pembayaran ikut tanggal mutasi, dan pembayaran ini tidak dijurnal lagi.</p>
+          <div class="tbl-wrap"><table class="tbl"><tbody>${cocok.map((c, i) => `<tr><td><input type="radio" name="hbPilih" value="${c.id}" ${i ? '' : 'checked'} aria-label="Pilih mutasi ${i + 1}"></td>
+            <td>${esc(fmtTgl(c.tanggal))}</td><td>${esc(c.keterangan)}</td><td class="num">${rpSen(c.jumlah)}</td></tr>`).join('')}</tbody></table></div>`
+          : `<div class="kosong">Belum ada transfer keluar ${esc(y.akun_nama)} sebesar ${rpSen(y.jumlah)} yang berakun Utang Usaha (2101).
+            Upload mutasi banknya, lalu minta admin memberi akun 2101 pada baris transfer itu di tab Bank.</div>`}`,
+      aksi: [{ label: 'Tutup' }, ...(cocok.length ? [{ label: 'Cocokkan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        const v = m.querySelector('input[name="hbPilih"]:checked');
+        if (!v) { toast('Pilih baris mutasinya.', 'bad'); return; }
+        await rpc('keuangan_ap_hubung_bank', { p_pembayaran_id: y.id, p_bank_mutasi_id: Number(v.value) });
+        tutup(); toast('Pembayaran dicocokkan dengan mutasi bank.'); muat();
+      } }] : [])],
+    });
+  }
+
+  // Upload export "Rincian Faktur Penjualan" (Accurate pemasok, mis. kantor pusat) atau "Rincian Faktur Pembelian"
+  function formUploadFaktur() {
+    let hasil = null;
+    let namaFile = '';
+    modal({
+      judul: `Upload faktur pemasok · ${labelToko()}`, lebar: true,
+      isi: `<div class="form">
+          <label class="f">File Excel dari Accurate<input type="file" id="fuFile" accept=".xlsx,.xls"></label>
+          <p class="muted small" style="margin:0">Laporan <b>Rincian Faktur Penjualan</b> dari Accurate pemasok (mis. kantor pusat): toko dipilih dari nama
+            pelanggan yang sudah dipetakan di halaman Toko; faktur untuk toko lain dilewati. Laporan <b>Rincian Faktur Pembelian</b>: semua faktur masuk ke
+            ${esc(labelToko())}. Faktur yang sudah pernah diupload dilewati, jadi file yang tumpang-tindih aman diupload.</p>
+          <div id="fuPrev"></div></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan faktur', kelas: 'primary', onClick: async ({ tutup }) => {
+        if (!hasil) { toast('Pilih file fakturnya dulu.', 'bad'); return; }
+        const r = await rpc('keuangan_faktur_upload', { p_kode_toko: f.toko, p_file: MbFaktur.payload(hasil, namaFile) });
+        tutup();
+        muat();
+        modal({
+          judul: 'Faktur disimpan',
+          isi: `<ul style="margin:0;padding-left:18px">
+              <li>${num(r.baru)} faktur baru disimpan untuk ${esc(labelToko())}${r.sudah_ada ? `, ${num(r.sudah_ada)} sudah pernah diupload (dilewati)` : ''}.</li>
+              ${r.toko_lain ? `<li>${num(r.toko_lain)} faktur untuk toko lain (dilewati; upload dari halaman toko itu).</li>` : ''}
+              ${r.sebelum_mulai ? `<li>${num(r.sebelum_mulai)} faktur sebelum ${esc(fmtTgl(r.tanggal_mulai))}: tidak dijurnal, sisanya masuk lewat saldo awal Utang Usaha.</li>` : ''}
+              ${r.belum_dipetakan.length ? `<li><b>Pelanggan belum dipetakan ke toko</b> (fakturnya dilewati): ${r.belum_dipetakan.map(esc).join(', ')}.
+                Petakan di halaman Toko, lalu upload file ini lagi.</li>` : ''}
+            </ul>
+            ${r.berbeda.length ? `<div class="alert warn" style="margin-top:10px">${num(r.berbeda.length)} faktur sudah ada tetapi isinya berbeda (mungkin diubah di Accurate).
+              Faktur lama tidak ditimpa. Bila yang baru benar, batalkan faktur lama (belum boleh ada pembayaran) lalu upload ulang.</div>
+              ${tabel([{ k: 'no', judul: 'Nomor' }, { k: 'toko', judul: 'Toko' }, { k: 'tanggal_lama', judul: 'Tanggal lama → baru', fmt: (v, x) => `${esc(fmtTgl(v))} → ${esc(fmtTgl(x.tanggal_baru))}` },
+                { k: 'total_lama', judul: 'Total lama → baru', num: true, fmt: (v, x) => `${rpSen(v)} → ${rpSen(x.total_baru)}` }], r.berbeda)}` : ''}`,
+          aksi: [{ label: 'Tutup', kelas: 'primary' }],
+        });
+      } }],
+      onBuka: (m) => {
+        $('#fuFile', m).addEventListener('change', async (e) => {
+          const file = e.target.files[0];
+          hasil = null;
+          const prev = $('#fuPrev', m);
+          if (!file) { prev.innerHTML = ''; return; }
+          prev.innerHTML = '<div class="kosong">Membaca file…</div>';
+          try {
+            const h = MbFaktur.bacaFile(await file.arrayBuffer());
+            if (!h || !h.faktur.length) throw new Error('File ini bukan laporan Rincian Faktur dari Accurate, atau tidak berisi faktur.');
+            namaFile = file.name;
+            const total = h.faktur.reduce((s, x) => s + Number(x.total), 0);
+            const pajak = h.faktur.reduce((s, x) => s + Number(x.pajak || 0), 0);
+            const pelanggan = [...new Set(h.faktur.map((x) => x.pelanggan).filter(Boolean))];
+            const pemasok = [...new Set(h.faktur.map((x) => x.pemasok).filter(Boolean))];
+            prev.innerHTML = `${h.masalah.length ? `<div class="alert bad" style="margin-bottom:10px">File belum bisa disimpan:<ul style="margin:6px 0 0;padding-left:18px">
+                ${h.masalah.slice(0, 15).map((x) => `<li>${esc(x)}</li>`).join('')}${h.masalah.length > 15 ? `<li>dan ${num(h.masalah.length - 15)} lainnya</li>` : ''}</ul></div>`
+              : '<div class="alert ok" style="margin-bottom:10px">Jumlah tiap faktur cocok dengan barangnya. Siap disimpan.</div>'}
+              <table class="tbl"><tbody>
+                <tr><td>Laporan</td><td>Rincian Faktur ${h.jenis === 'penjualan' ? 'Penjualan' : 'Pembelian'}${h.perusahaan ? ` · ${esc(h.perusahaan)}` : ''}</td></tr>
+                ${h.dari ? `<tr><td>Periode</td><td>${esc(fmtTgl(h.dari))} – ${esc(fmtTgl(h.sampai))}</td></tr>` : ''}
+                <tr><td>Faktur</td><td>${num(h.faktur.length)} faktur · ${num(h.faktur.reduce((s, x) => s + x.items.length, 0))} baris barang · total ${rpSen(total)}${pajak ? ` (PPN ${rpSen(pajak)})` : ''}</td></tr>
+                ${pelanggan.length ? `<tr><td>Pelanggan</td><td>${pelanggan.slice(0, 12).map(esc).join(', ')}${pelanggan.length > 12 ? ', …' : ''}</td></tr>` : ''}
+                ${h.jenis === 'pembelian' ? `<tr><td>Pemasok</td><td>${pemasok.slice(0, 12).map(esc).join(', ')}${pemasok.length > 12 ? ', …' : ''}</td></tr>` : ''}
+              </tbody></table>`;
+            if (!h.masalah.length) hasil = h;
+          } catch (err) {
+            prev.innerHTML = `<div class="alert bad">${esc(pesanError(err))}</div>`;
+          }
+        });
+      },
+    });
+  }
   tampilInfo();
   tampil();
 }

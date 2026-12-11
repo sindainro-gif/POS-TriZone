@@ -165,6 +165,61 @@ function fileAccurate() {
   assert.deepStrictEqual(['53.799.161,19', '0,00', '1.000', 'x'].map(BK.angkaId), [53799161.19, 0, NaN, NaN]);
   ok('mutasi bank: baca BCA (nomor & periode dari nama sheet, potongan MDR, transaksi PEND dilewati) dan e-statement BTN (keterangan bersambung antarhalaman), saldo & total diperiksa');
 
+  // ---------------------------------------------------------------- 1d. Faktur Accurate (tanpa database): bentuk blok & tabel datar
+  const FK = require('../web/lib/faktur');
+  const _ = null;
+  const blokFaktur = (ubah = (r) => r) => ubah([
+    [_, 'Karya Kita Bersama'], [_, 'Rincian Faktur Penjualan'], [_, 'Dari 08 Des 2026 s/d 10 Des 2026'], [_, 'Cabang : [Semua Cabang]'],
+    [_, _, 'Nomor #', _, ':', 'SI.2026.12.00001', _, _, _, 'Pelanggan', _, ':', _, 'Pamulang'],
+    [_, _, 'Tanggal', _, ':', 46365, _, _, _, 'Tgl Jatuh Tempo', _, ':', _, 46395],
+    [_, _, _, 'Kode #', _, _, _, 'Nama Barang', _, _, _, _, 'Kuantitas', _, _, 'Satuan', _, '@Harga', _, 'Total Harga'],
+    [_, _, _, 'SS0001', _, _, _, 'Barang A', _, _, _, _, 2, _, _, 'Coly', _, 120000, _, 240000],
+    [_, _, _, 'SS0002', _, _, _, 'Barang B', _, _, _, _, 10, _, _, 'Pcs', _, 5000.5, _, 50005],
+    [_, _, _, _, _, _, _, _, _, _, _, _, 12, _, _, _, _, _, _, 290005],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'Sub Total', _, ':', _, 290005],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'Biaya Tambahan', _, ':', _, 10000],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'Total', _, ':', _, 300005],
+    [_, 'ACCURATE Accounting System Report'], [_, 'Halaman 1'], [_, 'Karya Kita Bersama'], [_, 'Rincian Faktur Penjualan'],
+    [_, _, 'Nomor #', _, ':', 'SI.2026.12.00002', _, _, _, 'Pelanggan', _, ':', _, 'Pamulang Special'],
+    [_, _, 'Tanggal', _, ':', '09/12/2026'],
+    [_, _, _, 'Kode #', _, _, _, 'Nama Barang', _, _, _, _, 'Kuantitas', _, _, 'Satuan', _, '@Harga', _, 'Total Harga'],
+    [_, _, _, 'OW0001', _, _, _, 'Barang C', _, _, _, _, 1, _, _, _, _, '1.000.000', _, '1.000.000'],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'Sub Total', _, ':', _, '1.000.000'],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'PPN', _, ':', _, '110.000'],
+    [_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, 'Total', _, ':', _, '1.110.000']]);
+  const fb = FK.bacaRincianFaktur(blokFaktur());
+  assert.deepStrictEqual(fb.masalah, []);
+  assert.deepStrictEqual([fb.jenis, fb.perusahaan, fb.dari, fb.sampai, fb.faktur.length], ['penjualan', 'Karya Kita Bersama', '2026-12-08', '2026-12-10', 2]);
+  assert.deepStrictEqual(fb.faktur.map((f) => [f.no, f.tanggal, f.jatuh_tempo, f.pelanggan, f.pemasok, f.subtotal, f.biaya, f.pajak, f.total, f.items.length]),
+    [['SI.2026.12.00001', '2026-12-09', '2027-01-08', 'Pamulang', 'Karya Kita Bersama', 290005, 10000, 0, 300005, 2],
+      ['SI.2026.12.00002', '2026-12-09', null, 'Pamulang Special', 'Karya Kita Bersama', 1000000, 0, 110000, 1110000, 1]]);
+  assert.deepStrictEqual(fb.faktur[0].items[1], { kode: 'SS0002', nama: 'Barang B', qty: 10, satuan: 'Pcs', harga: 5000.5, diskon: 0, total: 50005 });
+  assert.strictEqual(fb.faktur[1].items[0].satuan, ''); // satuan kosong → homebase memakai satuan master
+  // Angka yang tidak cocok dilaporkan
+  const fbSalah = FK.bacaRincianFaktur(blokFaktur((r) => { r[12][19] = 300010; r[20][19] = '999.000'; return r; }));
+  assert.deepStrictEqual(fbSalah.masalah.map((m) => m.split(':')[0]), ['SI.2026.12.00001', 'SI.2026.12.00002']);
+  assert.match(fbSalah.masalah[1], /sub total 1\.000\.000 tidak sama dengan jumlah barang 999\.000/);
+  assert.match(FK.bacaRincianFaktur([[_, 'Rincian Pengiriman Pesanan']]).masalah[0], /Bukan laporan "Rincian Faktur/);
+  const bukanFaktur = FK.bacaRincianFaktur(blokFaktur((r) => { r[1][1] = 'Rincian Pengiriman Pesanan'; r[16][1] = r[1][1]; return r; }));
+  assert.deepStrictEqual([bukanFaktur.faktur.length, bukanFaktur.masalah.length], [0, 1]);
+  // Tabel datar (seperti Rincian Retur Penjualan), laporan pembelian: pemasok per faktur
+  const fd = FK.bacaRincianFaktur([[_, 'PT Toko Uji'], [_, 'Rincian Faktur Pembelian'],
+    [_, 'Nomor #', 'Tanggal', 'Pemasok', 'Kode #', 'Nama Barang', 'Kuantitas', 'Satuan', '@Harga', 'Total Harga'],
+    [_, 'PI-01', '01/12/2026', 'PT Pemasok Lain', 'AA01', 'X', 3, 'Pcs', 1000, 3000],
+    [_, 'PI-01', '01/12/2026', 'PT Pemasok Lain', 'AA02', 'Y', 1, 'Pcs', 500, _],
+    [_, 'PI-02', '02/12/2026', 'PT Pemasok Lain', 'AA01', 'X', 1, 'Pcs', 1000, 1000],
+    [_, _, _, _, _, _, 5, _, _, 4500]]);
+  assert.deepStrictEqual(fd.masalah, []);
+  assert.deepStrictEqual(fd.faktur.map((f) => [f.no, f.tanggal, f.pemasok, f.total, f.items.length]), [['PI-01', '2026-12-01', 'PT Pemasok Lain', 3500, 2], ['PI-02', '2026-12-02', 'PT Pemasok Lain', 1000, 1]]);
+  assert.deepStrictEqual(FK.payload(fd, 'beli.xlsx').faktur[0].items[1], { kode: 'AA02', nama: 'Y', qty: 1, satuan: 'Pcs', harga: 500, diskon: 0, total: 500 });
+  // Usulan bagi: jatuh tempo / tanggal terlama dulu, faktur lunas dilewati; umur hutang
+  assert.deepStrictEqual(FK.usulBagi(1500, [{ id: 1, tanggal: '2026-12-02', no: 'b', sisa: 1000 }, { id: 2, tanggal: '2026-12-01', no: 'a', sisa: 700 },
+    { id: 3, tanggal: '2026-11-01', no: 'c', sisa: 0 }]), { bagi: [{ faktur_id: 2, jumlah: 700 }, { faktur_id: 1, jumlah: 800 }], sisa: 0 });
+  assert.deepStrictEqual(FK.usulBagi(100.5, [{ id: 9, tanggal: '2026-12-01', no: 'a', sisa: 50.25 }]), { bagi: [{ faktur_id: 9, jumlah: 50.25 }], sisa: 50.25 });
+  assert.deepStrictEqual(['2026-11-10', '2026-11-09', '2026-10-10', '2026-09-10'].map((t) => FK.kelompokUmur(t, '2026-12-10')), ['0_30', '31_60', '61_90', '90']);
+  assert.deepStrictEqual(['1.234.567', '1.234,50', '(5.000)', 'Rp 2.500', '12'].map(FK.keAngka), [1234567, 1234.5, -5000, 2500, 12]);
+  ok('faktur Accurate: baca Rincian Faktur Penjualan (blok per faktur, kepala halaman berulang, jatuh tempo, biaya tambahan, PPN) dan Rincian Faktur Pembelian (tabel datar), angka tidak cocok dilaporkan, usulan bagi terlama dulu, umur hutang');
+
   const PSQL = process.env.MB_PSQL;
   if (!PSQL) { console.log(`\n${lulus} uji lulus (database dilewati; isi MB_PSQL untuk uji lengkap)`); return; }
 
@@ -177,7 +232,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1279,6 +1334,134 @@ function fileAccurate() {
   assert.strictEqual(q("select nomor from bank_rekening where kode_toko = 'TRP' and akun = '1103'"), '123456789');
   assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
   ok('mutasi bank: upload hanya owner & admin, saldo diperiksa ulang, baris yang sudah ada dilewati, rekening lain ditolak, akun otomatis (aturan, transfer pembeli dari kasir), aturan baru / diubah / nonaktif ikut menghitung ulang, akun pilihan sendiri tetap, jurnal per hari seimbang, potongan MDR, rekonsiliasi, batal upload (owner) lalu upload ulang');
+
+  // ---------------------------------------------------------------- Keuangan Fase 3a: faktur pemasok, pembayaran, pembagian (UAR)
+  const UAR = '00000000-0000-0000-0000-0000000000a7';
+  q(`insert into auth.users values ('${UAR}')`);
+  q(`insert into pengguna values ('${UAR}','AR Uji','ar',null,true)`);
+  // UAR: hanya Faktur & Pembayaran (dan daftar toko keuangan); data toko lain tertutup
+  assert.throws(() => sebagai(UAR, `select public.keuangan_neraca('TRP', '${hariKu}')`), /owner dan admin kantor/);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_bank_mutasi('TRP', '1104', '${mulaiKu}', '${hariKu}', 'semua')`), /owner dan admin kantor/);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_buat_jurnal('TRP', '${hariKu}', 'x', ${lit(sewa)})`), /owner dan admin kantor/);
+  assert.strictEqual(sebagai(UAR, 'select count(*) from penjualan'), '0');
+  assert.strictEqual(sebagai(UAR, 'select count(*) from stok_toko'), '0');
+  assert.ok(ku(UAR, 'keuangan_toko_aktif').some((t) => t.kode_toko === 'TRP'));
+  assert.throws(() => sebagai(PEMILIK_MLG, "select public.keuangan_ap_ringkas('TRP')"), /owner, admin kantor, dan AR/);
+  const n0 = nerB();
+  // Upload Rincian Faktur Penjualan kantor: Tropodo & Tropodo Special → TRP, Malang → toko lain, nama baru → belum dipetakan
+  const fileFaktur = (ubah = (f) => f) => ubah({ jenis: 'penjualan', perusahaan: 'Karya Kita Bersama', nama_file: 'faktur_uji.xlsx', faktur: [
+    { no: 'SI.UJ.001', tanggal: sebelumKu, pelanggan: 'Tropodo', subtotal: 300000, total: 300000, items: [{ kode: 'UJ-SAT1', nama: 'Uji', qty: 1, satuan: 'Coly', harga: 300000, total: 300000 }] },
+    { no: 'SI.UJ.002', tanggal: mulaiKu, jatuh_tempo: hariKu, pelanggan: 'Tropodo Special', subtotal: 1000000, pajak: 110000, total: 1110000,
+      items: [{ kode: 'uj-sat1', qty: 2, satuan: '', harga: 500000, total: 1000000 }] },
+    { no: 'SI.UJ.003', tanggal: mulaiKu, pelanggan: 'Tropodo', subtotal: 250000, biaya: 10000, total: 260000, items: [{ kode: 'UJ-SAT1', qty: 1, total: 250000 }] },
+    { no: 'SI.UJ.004', tanggal: mulaiKu, pelanggan: 'Malang', total: 50000, items: [{ kode: 'X', qty: 1, total: 50000 }] },
+    { no: 'SI.UJ.005', tanggal: mulaiKu, pelanggan: 'Pelanggan Baru Uji', total: 70000, items: [{ kode: 'X', qty: 1, total: 70000 }] }] });
+  const upF = (uid, file) => JSON.parse(sebagai(uid, `select public.keuangan_faktur_upload('TRP', ${lit(file)})`));
+  assert.throws(() => upF(PEMILIK_MLG, fileFaktur()), /owner, admin kantor, dan AR/);
+  assert.throws(() => upF(UAR, fileFaktur((f) => { f.faktur[1].total = 0; return f; })), /SI\.UJ\.002: total harus lebih dari 0/);
+  assert.throws(() => upF(UAR, fileFaktur((f) => { f.faktur[2].no = 'SI.UJ.001'; return f; })), /lebih dari sekali/);
+  assert.throws(() => upF(UAR, fileFaktur((f) => { f.faktur[0].tanggal = q(`select date '${hariKu}' + 5`); return f; })), /belum terjadi/);
+  assert.throws(() => upF(UAR, fileFaktur((f) => { f.faktur[0].items = []; return f; })), /tidak ada barang/);
+  const hf = upF(UAR, fileFaktur());
+  assert.deepStrictEqual([hf.jumlah, hf.baru, hf.sudah_ada, hf.toko_lain, hf.belum_dipetakan, hf.berbeda, hf.sebelum_mulai], [5, 3, 0, 1, ['Pelanggan Baru Uji'], [], 1]);
+  assert.strictEqual(q("select count(*) from pelanggan_accurate where nama = 'Pelanggan Baru Uji' and kode_toko is null"), '1');
+  assert.strictEqual(sebagai(ADMIN, 'select count(*) from faktur'), '0'); // RLS tanpa policy
+  // Upload ulang dilewati; faktur yang berubah di Accurate dilaporkan, tidak ditimpa
+  assert.deepStrictEqual((({ baru, sudah_ada, upload_id }) => [baru, sudah_ada, upload_id])(upF(ADMIN, fileFaktur())), [0, 3, null]);
+  const ubah003 = (f) => { f.faktur[2].total = 270000; f.faktur[2].biaya = 20000; return f; };
+  assert.deepStrictEqual(upF(ADMIN, fileFaktur(ubah003)).berbeda.map((b) => [b.no, Number(b.total_lama), Number(b.total_baru)]), [['SI.UJ.003', 260000, 270000]]);
+  // Rincian Faktur Pembelian pemasok lain: semua untuk toko yang dipilih; nama pemasok dirapikan
+  const fileBeli = { jenis: 'pembelian', nama_file: 'beli.xlsx', faktur: [{ no: 'PI-1', tanggal: mulaiKu, pemasok: '  PT   Pemasok  Jaya ', total: 400000, items: [{ kode: 'AB1', qty: 4, total: 400000 }] }] };
+  assert.strictEqual(upF(ADMIN, fileBeli).baru, 1);
+  assert.throws(() => upF(ADMIN, { ...fileBeli, faktur: [{ ...fileBeli.faktur[0], no: 'PI-2', pemasok: '' }] }), /pemasok kosong/);
+  // Jurnal faktur sejak tanggal mulai: Persediaan + PPN Masukan / Utang Usaha; faktur sebelum mulai = saldo awal
+  let nf = nerB();
+  assert.deepStrictEqual(['2101', '1301', '1402'].map((a) => nf[a] - n0[a]), [1770000, 1660000, 110000]);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  const rkAP = (uid = ADMIN) => ku(uid, 'keuangan_ap_ringkas', "'TRP'", `'${hariKu}'`);
+  let ra = rkAP(UAR);
+  const kkb = ra.pemasok.find((p) => p.nama === 'Karya Kita Bersama');
+  const pj = ra.pemasok.find((p) => p.nama === 'PT Pemasok Jaya');
+  assert.deepStrictEqual([kkb.faktur_terbuka, Number(kkb.sisa), Number(kkb.u0_30), Number(kkb.total_faktur), pj.faktur_terbuka], [3, 1670000, 1670000, 1670000, 1]);
+  assert.deepStrictEqual([ra.keuangan, ra.utang_buku, ra.utang_per_mulai], [false, null, null]); // UAR tidak melihat saldo buku
+  ra = rkAP(OWNER);
+  assert.deepStrictEqual([ra.keuangan, Number(ra.utang_buku), Number(ra.utang_per_mulai), ra.bank_belum_dicatat], [true, nf['2101'], 300000, 0]);
+  const fk = (status = 'terbuka') => ku(UAR, 'keuangan_ap_faktur', "'TRP'", `'${status}'`);
+  const idF = Object.fromEntries(fk('semua').map((f) => [f.nomor, f.id]));
+  const det = ku(UAR, 'keuangan_ap_faktur_detail', idF['SI.UJ.002']);
+  assert.deepStrictEqual([det.pemasok, det.barang[0].sku, det.barang[0].satuan_master, det.barang[0].dikenal], ['Karya Kita Bersama', 'UJ-SAT1', true, true]);
+  // Pembayaran tunai oleh UAR, dibagi dengan usulan (terlama dulu)
+  const bayar = (uid, p) => Number(sebagai(uid, `select public.keuangan_ap_catat_bayar('TRP', ${lit(p)})`));
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 500000, akun: '6101' }), /Pilih sumber pembayaran/);
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: hariKu, jumlah: 500000, akun: '1101' }), /belum terjadi/);
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 500000, akun: '1101', bagi: [{ faktur_id: idF['SI.UJ.001'], jumlah: 300001 }] }), /melebihi sisa tagihannya/);
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 100, akun: '1101', bagi: [{ faktur_id: idF['PI-1'], jumlah: 100 }] }), /bukan dari pemasok/);
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 100, akun: '1101', bagi: [{ faktur_id: idF['SI.UJ.001'], jumlah: 101 }] }), /melebihi sisa pembayaran/);
+  const usulan = FK.usulBagi(500000, fk().filter((f) => f.pemasok_id === kkb.id).map((f) => ({ id: f.id, tanggal: f.tanggal, jatuh_tempo: f.jatuh_tempo, no: f.nomor, sisa: f.sisa })));
+  assert.deepStrictEqual(usulan.bagi.map((b) => [b.faktur_id, b.jumlah]), [[idF['SI.UJ.001'], 300000], [idF['SI.UJ.003'], 200000]]);
+  const by1 = bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 500000, akun: '1101', keterangan: 'Tunai ke sales', bagi: usulan.bagi });
+  const statusF = () => Object.fromEntries(fk('semua').map((f) => [f.nomor, [f.status, Number(f.sisa)]]));
+  assert.deepStrictEqual(statusF(), { 'SI.UJ.001': ['lunas', 0], 'SI.UJ.002': ['belum', 1110000], 'SI.UJ.003': ['sebagian', 60000], 'PI-1': ['belum', 400000] });
+  assert.deepStrictEqual(fk('lunas').map((f) => f.nomor), ['SI.UJ.001']);
+  // Pembayaran dari baris transfer keluar di mutasi bank (admin memberi akun Utang Usaha dulu)
+  const idBank = mutasiBtn().find((m) => Number(m.keluar) === 500000).id;
+  assert.deepStrictEqual(ku(UAR, 'keuangan_ap_bank_calon', "'TRP'"), []);
+  sebagai(ADMIN, `select public.keuangan_bank_atur('TRP', array[${idBank}]::bigint[], '2101')`);
+  assert.deepStrictEqual(ku(UAR, 'keuangan_ap_bank_calon', "'TRP'").map((c) => [c.id, Number(c.jumlah), c.bank]), [[idBank, 500000, 'BTN']]);
+  assert.throws(() => bayar(UAR, { pemasok_id: pj.id, bank_mutasi_id: idBank, jumlah: 1 }), /sama dengan transfer/);
+  const by2 = bayar(UAR, { pemasok_id: pj.id, bank_mutasi_id: idBank, bagi: [{ faktur_id: idF['PI-1'], jumlah: 400000 }] });
+  assert.throws(() => bayar(UAR, { pemasok_id: pj.id, bank_mutasi_id: idBank }), /sudah dicatat/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_bank_atur('TRP', array[${idBank}]::bigint[], '6199')`), /sudah dicatat sebagai pembayaran pemasok/);
+  const idUpBtn = q("select id from bank_upload where akun = '1104' and dibatalkan_at is null");
+  assert.throws(() => sebagai(OWNER, `select public.keuangan_bank_batal_upload(${idUpBtn}, 'salah')`), /sudah dicatat sebagai pembayaran pemasok/);
+  // Neraca: pembayaran tunai dijurnal (Utang Usaha / Kas Besar); pembayaran dari bank tidak dijurnal lagi (baris bank sudah)
+  const nb3 = nerB();
+  assert.deepStrictEqual(['2101', '1101', '1104', '1199'].map((a) => nb3[a] - nf[a]), [-1000000, -500000, 0, -500000]);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  const jrF = ku(ADMIN, 'keuangan_jurnal', "'TRP'", `'${mulaiKu}'`, `'${mulaiKu}'`).filter((j) => ['faktur', 'pembayaran'].includes(j.sumber));
+  assert.deepStrictEqual(jrF.map((j) => [j.sumber, j.rujukan, Number(j.total)]).sort(),
+    [['faktur', 'PI-1', 400000], ['faktur', 'SI.UJ.002', 1110000], ['faktur', 'SI.UJ.003', 260000], ['pembayaran', `BYR-${String(by1).padStart(5, '0')}`, 500000]].sort());
+  for (const j of jrF) assert.strictEqual(j.baris.reduce((s, b) => s + Number(b.debit) - Number(b.kredit), 0), 0);
+  // Sisa pembayaran yang belum dibagi = uang muka (hutang bersih minus)
+  ra = rkAP(OWNER);
+  const pj2 = ra.pemasok.find((p) => p.id === pj.id);
+  assert.deepStrictEqual([Number(pj2.sisa), Number(pj2.belum_dibagi), Number(pj2.hutang_bersih)], [0, 100000, -100000]);
+  // Faktur lama yang dibayar setelah tanggal mulai tidak mengubah utang per tanggal mulai (pembanding saldo awal)
+  assert.deepStrictEqual([Number(ra.utang_buku), Number(ra.utang_per_mulai)], [nb3['2101'], 300000]);
+  // Salah bagi: UAR membatalkan pembagian lalu membagi ulang; neraca tidak berubah
+  const p1 = ku(UAR, 'keuangan_ap_pembayaran', "'TRP'", `'${sebelumKu}'`, `'${hariKu}'`).find((p) => p.id === by1);
+  assert.deepStrictEqual([Number(p1.dibagi), Number(p1.belum), p1.akun_nama, p1.oleh], [500000, 0, 'Kas Besar', 'AR Uji']);
+  const bagi003 = p1.bagi.find((b) => b.nomor === 'SI.UJ.003');
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_batal_bagi(${bagi003.id}, ' ')`), /Alasan/);
+  sebagai(UAR, `select public.keuangan_ap_batal_bagi(${bagi003.id}, 'salah faktur')`);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_batal_bagi(${bagi003.id}, 'lagi')`), /sudah dibatalkan/);
+  sebagai(UAR, `select public.keuangan_ap_bagi(${by1}, ${lit([{ faktur_id: idF['SI.UJ.002'], jumlah: 200000 }])})`);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_bagi(${by1}, ${lit([{ faktur_id: idF['SI.UJ.002'], jumlah: 1 }])})`), /melebihi sisa pembayaran/);
+  assert.deepStrictEqual(statusF(), { 'SI.UJ.001': ['lunas', 0], 'SI.UJ.002': ['sebagian', 910000], 'SI.UJ.003': ['belum', 260000], 'PI-1': ['lunas', 0] });
+  assert.deepStrictEqual(nerB(), nb3);
+  assert.strictEqual(ku(UAR, 'keuangan_ap_faktur_detail', idF['SI.UJ.003']).bagi[0].alasan_batal, 'salah faktur');
+  // Batal faktur: owner & admin, hanya bila belum dibayar; faktur yang diubah di Accurate lalu masuk lagi
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_batal_faktur(${idF['SI.UJ.003']}, 'x')`), /Hanya owner dan admin kantor/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_ap_batal_faktur(${idF['SI.UJ.002']}, 'x')`), /Batalkan dulu pembagian/);
+  sebagai(ADMIN, `select public.keuangan_ap_batal_faktur(${idF['SI.UJ.003']}, 'diubah di Accurate')`);
+  assert.deepStrictEqual(fk('batal').map((f) => [f.nomor, f.alasan_batal]), [['SI.UJ.003', 'diubah di Accurate']]);
+  const hf3 = upF(ADMIN, fileFaktur(ubah003));
+  assert.deepStrictEqual([hf3.baru, hf3.berbeda.length], [1, 0]);
+  assert.strictEqual(nerB()['2101'], nb3['2101'] + 10000);
+  // Batal pembayaran (owner & admin): pembagian ikut batal, baris bank bisa dicatat lagi
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_batal_bayar(${by2}, 'x')`), /Hanya owner dan admin kantor/);
+  sebagai(ADMIN, `select public.keuangan_ap_batal_bayar(${by2}, 'salah pemasok')`);
+  assert.deepStrictEqual(statusF()['PI-1'], ['belum', 400000]);
+  assert.strictEqual(ku(UAR, 'keuangan_ap_bank_calon', "'TRP'").length, 1);
+  // Pembayaran diinput dulu (transfer BTN), lalu dihubungkan ke baris mutasi: tidak dijurnal dua kali
+  const by3 = bayar(UAR, { pemasok_id: pj.id, tanggal: mulaiKu, jumlah: 500000, akun: '1104', bagi: [{ faktur_id: idF['PI-1'], jumlah: 400000 }] });
+  assert.strictEqual(nerB()['1104'], nb3['1104'] - 500000);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_hubung_bank(${by1}, ${idBank})`), /Rekening berbeda/);
+  sebagai(UAR, `select public.keuangan_ap_hubung_bank(${by3}, ${idBank})`);
+  assert.deepStrictEqual([nerB()['1104'], nerB()['2101']], [nb3['1104'], nb3['2101'] + 10000]);
+  assert.throws(() => sebagai(UAR, `select public.keuangan_ap_hubung_bank(${by3}, ${idBank})`), /sudah terhubung/);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  ok('faktur & pembayaran: AR hanya tab ini, upload faktur (pelanggan → toko, toko lain & belum dipetakan dilewati, ulang tidak dobel, berubah dilaporkan), jurnal faktur & pembayaran, bayar dari baris bank tidak dobel, bagi tidak melebihi sisa, usulan terlama dulu, batal bagi / bayar / faktur, hubungkan ke mutasi, neraca seimbang');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });
