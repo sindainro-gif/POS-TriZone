@@ -232,7 +232,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1462,6 +1462,124 @@ function fileAccurate() {
   assert.throws(() => sebagai(UAR, `select public.keuangan_ap_hubung_bank(${by3}, ${idBank})`), /sudah terhubung/);
   assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
   ok('faktur & pembayaran: AR hanya tab ini, upload faktur (pelanggan → toko, toko lain & belum dipetakan dilewati, ulang tidak dobel, berubah dilaporkan), jurnal faktur & pembayaran, bayar dari baris bank tidak dobel, bagi tidak melebihi sisa, usulan terlama dulu, batal bagi / bayar / faktur, hubungkan ke mutasi, neraca seimbang');
+
+  // ---------------------------------------------------------------- Keuangan Fase 3b: harga pokok, nilai persediaan, HPP (PAM)
+  // Pembukuan PAM mulai 1 Okt 2026 (tanggal tetap supaya angka bisa dihitung tangan); stok, penerimaan, opname tiruan
+  q("update keuangan_toko set tanggal_mulai = '2026-10-01' where kode_toko = 'PAM'");
+  q(`insert into produk (sku, nama, satuan_masuk, rasio_isi) values ('UJ-HP1', 'Ember Uji', 'Coly', 12), ('UJ-HP2', 'Gayung Uji', 'Biji', 1),
+     ('UJ-HP3', 'Sapu Uji', 'Biji', 1), ('UJ-HP4', 'Lap Uji', 'Biji', 1)`);
+  q("insert into harga_beli (sku, berlaku_at, harga, sumber) values ('UJ-HP3', '2026-09-01', 700, 'PRICELIST')");
+  const stokPam = (waktu, rows) => q(`insert into stok_toko_riwayat (kode_toko, sku, per_waktu, display, gudang, bs, shopee) values ${rows.map(([sku, d, g = 0, b = 0]) => `('PAM', '${sku}', '${waktu}+07', ${d}, ${g}, ${b}, 0)`).join(', ')}`);
+  const terimaPam = (no, waktu, rows) => {
+    q(`insert into penerimaan_toko (kode_toko, no_sj, supplier, diterima_at, total_biji) values ('PAM', '${no}', 'Uji', '${waktu}+07', ${rows.reduce((s, r) => s + r[1], 0)})`);
+    q(`insert into penerimaan_toko_baris (kode_toko, no_sj, baris_ke, sku, qty, satuan_input, zona) values ${rows.map(([sku, qty], i) => `('PAM', '${no}', ${i + 1}, '${sku}', ${qty}, 'Biji', 'warehouse')`).join(', ')}`);
+  };
+  const fBeli = (no, tanggal, items, lain = {}) => ({ no, tanggal, pemasok: 'PT Persediaan Uji', total: items.reduce((s, i) => s + i.total, 0) + (lain.pajak || 0),
+    subtotal: items.reduce((s, i) => s + i.total, 0), items, ...lain });
+  const upPam = (...fs) => JSON.parse(sebagai(ADMIN, `select public.keuangan_faktur_upload('PAM', ${lit({ jenis: 'pembelian', nama_file: 'hp.xlsx', faktur: fs })})`));
+  // Sebelum mulai: 2 Coly (24 Biji) Rp 240.000 = Rp 10.000 / Biji, diterima 27 Sep
+  upPam(fBeli('PI-HP-0', '2026-09-25', [{ kode: 'UJ-HP1', qty: 2, satuan: 'Coly', total: 240000 }], { no_pengiriman: 'DO.UJ.0' }));
+  terimaPam('DO.UJ.0', '2026-09-27 09:00', [['UJ-HP1', 24]]);
+  stokPam('2026-09-27 10:00', [['UJ-HP1', 24]]);
+  stokPam('2026-10-01 08:00', [['UJ-HP4', 3]]); // barang tanpa faktur & tanpa pricelist
+  sebagai(OWNER, `select public.keuangan_simpan_saldo_awal('PAM', ${lit([{ akun: '1301', debit: 240000 }, { akun: '2101', kredit: 240000 }])})`);
+  // Oktober: faktur (dengan PPN, dua barang, satuan kosong = master) diterima 6 Okt; terjual 6 Ember + 1 Gayung, 1 Gayung ke BS;
+  // opname: Ember kurang 2; Sapu diterima tanpa faktur (pricelist 700); faktur 30 Okt masih di jalan sampai 2 Nov
+  upPam(fBeli('PI-HP-1', '2026-10-05', [{ kode: 'UJ-HP1', qty: 1, satuan: 'Coly', total: 150000 }, { kode: 'UJ-HP2', qty: 10, satuan: 'Pcs', total: 50000 }],
+    { pajak: 22000, no_pengiriman: 'do.uj.1' }));
+  terimaPam('DO.UJ.1', '2026-10-06 11:00', [['UJ-HP1', 12], ['UJ-HP2', 10]]);
+  stokPam('2026-10-06 12:00', [['UJ-HP1', 36], ['UJ-HP2', 0, 10]]);
+  stokPam('2026-10-20 18:00', [['UJ-HP1', 30], ['UJ-HP2', 0, 8, 1]]);
+  q("insert into stok_opname (kode_toko, no_op, zona, dibuat_at, hitung_at, jumlah_baris, plus_qty, minus_qty) values ('PAM', 'OP-UJ-HP', 'floor', '2026-10-25 20:00+07', '2026-10-25 19:00+07', 1, 0, 2)");
+  q("insert into stok_opname_baris (kode_toko, no_op, baris_ke, sku, stok_sistem, fisik, selisih) values ('PAM', 'OP-UJ-HP', 1, 'UJ-HP1', 30, 28, -2)");
+  stokPam('2026-10-25 20:00', [['UJ-HP1', 28]]);
+  terimaPam('DO.UJ.3', '2026-10-28 10:00', [['UJ-HP3', 5]]);
+  stokPam('2026-10-28 10:00', [['UJ-HP3', 5]]);
+  upPam(fBeli('PI-HP-2', '2026-10-30', [{ kode: 'UJ-HP1', qty: 1, total: 156000 }], { no_pengiriman: 'DO.UJ.4' }));
+  // Hak akses: owner & admin kantor saja
+  assert.throws(() => sebagai(UAR, "select public.keuangan_persediaan('PAM', '2026-10-31')"), /owner dan admin kantor/);
+  assert.throws(() => sebagai(PEMILIK_MLG, "select public.keuangan_persediaan_barang('PAM', '2026-10-31')"), /owner dan admin kantor/);
+  assert.throws(() => sebagai(ADMIN, "select public.keuangan_persediaan_atur('PAM', true)"), /Hanya owner/);
+  const psd = (per) => ku(ADMIN, 'keuangan_persediaan', "'PAM'", `'${per}'`);
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const hp1 = Math.round((240000 + 150000) / 36 * 1e4) / 1e4; // 10833.3333: faktur di jalan belum ikut rata-rata
+  let p = psd('2026-10-31');
+  assert.deepStrictEqual([p.hpp_otomatis, Number(p.awal_hitung), Number(p.awal_saldo), p.bulan.length], [false, 240000, 240000, 1]);
+  const okt = p.bulan[0];
+  const dagangOkt = r2(28 * hp1 + 8 * 5000 + 5 * 700);
+  assert.deepStrictEqual(['dagang', 'rusak', 'perjalanan', 'belum_ditagih', 'awal', 'pembelian'].map((x) => Number(okt[x])),
+    [dagangOkt, 5000, 156000, 3500, 240000, 356000]);
+  const akhirOkt = r2(dagangOkt + 5000 + 156000 - 3500);
+  const opOkt = r2(2 * hp1);
+  assert.deepStrictEqual([Number(okt.akhir), Number(okt.hpp), Number(okt.selisih_opname), Number(okt.hpp_jual), okt.akhir_bulan],
+    [akhirOkt, r2(596000 - akhirOkt), opOkt, r2(596000 - akhirOkt - opOkt), true]);
+  assert.strictEqual(Number(okt.hpp_jual), 70000); // 6 Ember × harga pokok + 1 Gayung × 5.000
+  // Daftar barang: harga pokok & sumbernya
+  const brg = Object.fromEntries(ku(ADMIN, 'keuangan_persediaan_barang', "'PAM'", "'2026-10-31'").map((b) => [b.sku, b]));
+  assert.deepStrictEqual(['UJ-HP1', 'UJ-HP2', 'UJ-HP3', 'UJ-HP4'].map((s) => [Number(brg[s].harga), brg[s].sumber, Number(brg[s].dagang), Number(brg[s].rusak)]),
+    [[hp1, 'faktur', 28, 0], [5000, 'faktur', 8, 1], [700, 'pricelist', 5, 0], [0, 'tanpa_harga', 3, 0]]);
+  assert.strictEqual(brg['UJ-HP4'].harga, null);
+  // Dokumen: faktur di jalan, Sapu belum ditagih, nilai opname
+  let dk = ku(ADMIN, 'keuangan_persediaan_dokumen', "'PAM'", "'2026-10-31'");
+  assert.deepStrictEqual(dk.perjalanan.map((f) => [f.nomor, Number(f.nilai), f.sj.map((s) => [s.no_sj, s.diterima])]), [['PI-HP-2', 156000, [['DO.UJ.4', null]]]]);
+  assert.deepStrictEqual(dk.belum_ditagih.map((x) => [x.no_sj, Number(x.biji), Number(x.nilai)]), [['DO.UJ.3', 5, 3500]]);
+  assert.deepStrictEqual(dk.opname.map((o) => [o.no_op, Number(o.nilai)]), [['OP-UJ-HP', -opOkt]]);
+  assert.deepStrictEqual(dk.tanpa_sj, []);
+  // November: barang di jalan tiba, faktur Sapu datang, faktur dengan No. Pengiriman salah, faktur tanpa surat jalan
+  terimaPam('DO.UJ.4', '2026-11-02 09:00', [['UJ-HP1', 12]]);
+  stokPam('2026-11-02 09:00', [['UJ-HP1', 40]]);
+  upPam(fBeli('PI-HP-3', '2026-11-05', [{ kode: 'UJ-HP3', qty: 5, total: 4000 }], { no_pengiriman: 'DO.UJ.3' }),
+    fBeli('PI-HP-5', '2026-11-08', [{ kode: 'UJ-HP2', qty: 10, total: 60000 }], { no_pengiriman: 'DO.UJ.55' }),
+    fBeli('PI-HP-6', '2026-11-12', [{ kode: 'UJ-HP4', qty: 3, total: 9000 }]));
+  terimaPam('DO.UJ.5', '2026-11-09 09:00', [['UJ-HP2', 10]]);
+  stokPam('2026-11-09 09:00', [['UJ-HP2', 0, 18, 1]]);
+  dk = ku(ADMIN, 'keuangan_persediaan_dokumen', "'PAM'", "'2026-11-15'");
+  assert.deepStrictEqual(dk.perjalanan.map((f) => [f.nomor, Number(f.nilai)]), [['PI-HP-5', 60000]]);
+  assert.deepStrictEqual(dk.belum_ditagih.map((x) => x.no_sj), ['DO.UJ.5']);
+  assert.deepStrictEqual(dk.tanpa_sj.map((f) => [f.nomor, Number(f.nilai)]), [['PI-HP-6', 9000]]);
+  assert.ok(dk.penerimaan.some((x) => x.no_sj === 'DO.UJ.5'));
+  // Admin memilih surat jalan yang benar untuk faktur dengan nomor salah
+  const idPI5 = dk.perjalanan[0].id;
+  assert.throws(() => sebagai(UAR, `select public.keuangan_persediaan_atur_sj(${idPI5}, array['DO.UJ.5'])`), /owner dan admin kantor/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_persediaan_atur_sj(${idPI5}, array['DO.UJ.99'])`), /DO\.UJ\.99 belum ada/);
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_persediaan_atur_sj(${idPI5}, array['-', 'DO.UJ.5'])`), /tidak keduanya/);
+  sebagai(ADMIN, `select public.keuangan_persediaan_atur_sj(${idPI5}, array[' do.uj.5 '])`);
+  dk = ku(ADMIN, 'keuangan_persediaan_dokumen', "'PAM'", "'2026-11-15'");
+  assert.deepStrictEqual([dk.perjalanan.length, dk.belum_ditagih.length], [0, 0]);
+  // Per 15 Nov (sementara): harga pokok baru dari barang yang masuk November; tidak ada penjualan → HPP ± 0
+  p = psd('2026-11-15');
+  assert.strictEqual(p.bulan.length, 2);
+  const nov = p.bulan[1];
+  const hp1n = Math.round((28 * hp1 + 156000) / 40 * 1e4) / 1e4;
+  const hp2n = Math.round((9 * 5000 + 60000) / 19 * 1e4) / 1e4;
+  assert.deepStrictEqual([nov.akhir_bulan, nov.dari, Number(nov.awal), Number(nov.pembelian), Number(nov.perjalanan), Number(nov.belum_ditagih)],
+    [false, '2026-11-01', akhirOkt, 73000, 0, 0]);
+  assert.deepStrictEqual([Number(nov.dagang), Number(nov.rusak)], [r2(40 * hp1n + 18 * hp2n + 5 * 800 + 3 * 3000), r2(hp2n)]);
+  assert.ok(Math.abs(Number(nov.hpp)) <= 0.05, nov.hpp);
+  // Jurnal HPP otomatis: sebelum dinyalakan tidak ada jurnal persediaan; sesudahnya Persediaan di neraca = hitungan
+  const nerPam = (per) => Object.fromEntries(ku(ADMIN, 'keuangan_neraca', "'PAM'", `'${per}'`).akun.map((a) => [a.kode, Number(a.saldo)]));
+  assert.strictEqual(nerPam('2026-11-15')['1301'], 240000 + 200000 + 156000 + 4000 + 60000 + 9000);
+  sebagai(OWNER, "select public.keuangan_persediaan_atur('PAM', true)");
+  const nP = nerPam('2026-11-15');
+  assert.deepStrictEqual(['1301', '1302', '1303', '2102'].map((a) => nP[a]), [Number(nov.dagang), Number(nov.rusak), 0, 0]);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'PAM'", "'2026-11-15'")).selisih, 0);
+  const nO = nerPam('2026-10-31');
+  assert.deepStrictEqual(['1301', '1302', '1303', '2102'].map((a) => nO[a]), [dagangOkt, 5000, 156000, 3500]);
+  const lrOkt = Object.fromEntries(ku(ADMIN, 'keuangan_laba_rugi', "'PAM'", "'2026-10-01'", "'2026-10-31'").akun.map((a) => [a.kode, Number(a.nilai)]));
+  assert.deepStrictEqual([lrOkt['5101'], lrOkt['5102'], lrOkt['5103']], [70000, opOkt, 0]);
+  const jrP = ku(ADMIN, 'keuangan_jurnal', "'PAM'", "'2026-10-01'", "'2026-11-15'").filter((j) => j.sumber === 'persediaan');
+  assert.deepStrictEqual(jrP.map((j) => [j.tanggal, j.rujukan]), [['2026-10-31', 'HPP-202610'], ['2026-11-15', 'HPP-20261115']]);
+  for (const j of jrP) assert.ok(Math.abs(j.baris.reduce((s, b) => s + Number(b.debit) - Number(b.kredit), 0)) < 0.005, JSON.stringify(j));
+  assert.ok(jrP[0].baris.some((b) => b.akun === '5101' && /Oktober 2026/.test(b.keterangan)));
+  assert.ok(jrP[1].baris.every((b) => /sementara s\.d\. 15-11-2026/.test(b.keterangan)));
+  // Kembali ke No. Pengiriman faktur; jurnal HPP dimatikan lagi; toko lain tidak terpengaruh
+  const nerTrp = JSON.stringify(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`));
+  sebagai(ADMIN, `select public.keuangan_persediaan_atur_sj(${idPI5}, array[]::text[])`); // kembali ke No. Pengiriman
+  assert.strictEqual(ku(ADMIN, 'keuangan_persediaan_dokumen', "'PAM'", "'2026-11-15'").perjalanan.length, 1);
+  sebagai(OWNER, "select public.keuangan_persediaan_atur('PAM', false)");
+  assert.strictEqual(nerPam('2026-11-15')['1302'], 0);
+  assert.strictEqual(JSON.stringify(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)), nerTrp);
+  ok('persediaan: harga pokok rata-rata per bulan dari faktur yang barangnya sudah masuk (Coly → Biji, PPN tidak ikut), pricelist & tanpa harga ditandai, nilai dagang / BS / dalam perjalanan / belum ditagih, surat jalan dipilih admin, HPP = awal + beli − akhir dengan selisih opname terpisah, jurnal HPP otomatis (owner) membuat neraca = hitungan dan seimbang');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

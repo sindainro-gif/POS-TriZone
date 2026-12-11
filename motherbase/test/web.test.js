@@ -990,7 +990,7 @@ function pdfTeks(halaman) {
     await buka('keuangan');
     await page.waitForSelector('#kuToko');
     assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM'], 'toko keuangan aktif, urut toko');
-    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'faktur', 'pengaturan']);
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'faktur', 'persediaan', 'pengaturan']);
     await page.waitForSelector('#kuIsi .alert.ok');
     assert.match(await page.textContent('#kuInfo'), /Saldo awal Tropodo .* belum diisi/);
     // Saldo awal: Kas Besar + Bank BTN − Utang Usaha → selisih ke Ekuitas Saldo Awal
@@ -1340,6 +1340,73 @@ function pdfTeks(halaman) {
     assert.ok(await page.locator('#kuIsi .pill:has-text("Bayar pemasok")').count() === 1, 'pembayaran dari bank tidak dijurnal dua kali');
     ok('keuangan faktur & pembayaran (owner): upload Rincian Faktur Penjualan Accurate (pratinjau, file salah ditolak, toko lain & pelanggan belum dipetakan dilewati), bayar dari mutasi bank & tunai, isi otomatis terlama dulu, isian melebihi sisa ditolak, hutang bersih minus, rincian faktur, batal & bagi ulang, Excel, jurnal & neraca seimbang');
 
+    // Keuangan → Persediaan (owner): hitungan nilai stok & HPP, harga pokok per barang, surat jalan faktur, jurnal HPP otomatis
+    const hariDb = (await db('select mb.tgl_wib(now())::text as h'))[0].h;
+    const targetDb = async () => (await db("select dagang::float, rusak::float, perjalanan::float, belum_ditagih::float from mb.persediaan_target('TRP', $1) order by n desc limit 1", [hariDb]))[0];
+    await page.click('#kuTab [data-t="persediaan"]');
+    await page.waitForSelector('#psBulan tr');
+    assert.match(await page.textContent('#kuIsi .alert.warn'), /Jurnal HPP otomatis belum menyala/);
+    const tgt = await targetDb();
+    const statPs = await page.$$eval('#kuIsi .stat', (x) => x.map((s) => [s.querySelector('.label').textContent, s.querySelector('.nilai').textContent]));
+    assert.deepStrictEqual(statPs.map(([l, v]) => [l, angkaRp(v)]), [['Persediaan dagang', Math.round(tgt.dagang)], ['Persediaan rusak', Math.round(tgt.rusak)],
+      ['Dalam perjalanan', Math.round(tgt.perjalanan)], ['Belum ditagih', Math.round(tgt.belum_ditagih)]]);
+    assert.ok(tgt.belum_ditagih > 0, 'surat jalan Tropodo belum ada fakturnya');
+    await shot('13j-keuangan-persediaan');
+    // Harga pokok per barang: dari faktur (Coly → Biji, PPN tidak ikut) atau pricelist kantor; Excel
+    await page.selectOption('#psLihat', 'barang');
+    await page.waitForSelector('#psBarang tr');
+    const barisPs = async () => page.$$eval('#psBarang tbody tr', (r) => Object.fromEntries(r.map((x) => [x.cells[0].innerText.trim(), [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim())])));
+    let bp = await barisPs();
+    assert.deepStrictEqual([bp['PLJ-001'][4], bp['PLJ-001'][5]], ['Rp 25.000', 'Faktur']); // 2 Coly × 6 Biji, Rp 300.000
+    assert.deepStrictEqual([bp['RTN-001'][4], bp['RTN-001'][5]], ['Rp 50.000', 'Faktur']); // 4 Coly × 2 Biji, Rp 444.000 − PPN 44.000
+    assert.ok(Object.values(bp).some((x) => x[5] === 'Pricelist kantor'));
+    await page.fill('#psCari', 'rtn-001');
+    assert.deepStrictEqual(Object.keys(await barisPs()), ['RTN-001']);
+    await page.fill('#psCari', '');
+    const [xlsPs] = await Promise.all([page.waitForEvent('download'), page.click('#kuUnduh')]);
+    assert.strictEqual(xlsPs.suggestedFilename(), `Harga_pokok_TRP_${hariDb}.xlsx`);
+    const aoaPs = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsPs.path()).Sheets['Harga pokok'], { header: 1 });
+    assert.deepStrictEqual(aoaPs.find((x) => x[0] === 'PLJ-001').slice(5, 7), [25000, 'Faktur']);
+    await shot('13k-keuangan-harga-pokok');
+    // Dokumen: faktur tanpa No. Pengiriman dihubungkan ke surat jalan yang diterima toko → tidak lagi "belum ditagih"
+    await page.selectOption('#psLihat', 'dokumen');
+    await page.waitForSelector('#kuIsi h3:has-text("Faktur tanpa surat jalan")');
+    assert.match(await page.textContent('#kuIsi'), /DO\.2026\.11\.00101/);
+    const idFj1 = (await db("select id from faktur where nomor = 'FJ-UJI-001'"))[0].id;
+    await page.click(`#kuIsi [data-sj="${idFj1}"]`);
+    await page.waitForSelector('.modal #sjNo');
+    await page.fill('#sjNo', 'DO.2026.11.99999');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/DO\.2026\.11\.99999 belum ada di Penerimaan Barang/);
+    await page.fill('#sjNo', 'DO.2026.11.00101');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Surat jalan faktur disimpan/);
+    await tungguDb(`select no_sj from faktur_sj where faktur_id = ${idFj1}`, ['DO.2026.11.00101']);
+    await page.waitForFunction(() => { const t = document.querySelector('#kuIsi'); return t.querySelector('h3') && !/DO\.2026\.11\.00101|FJ-UJI-001/.test(t.textContent); });
+    await shot('13l-keuangan-persediaan-dokumen');
+    // Owner menyalakan jurnal HPP otomatis: Persediaan di neraca = hitungan, neraca tetap seimbang; lalu dimatikan lagi
+    await page.selectOption('#psLihat', 'ringkas');
+    await page.waitForSelector('#psOtomatis');
+    await page.click('#psOtomatis');
+    await page.click('.modal-kaki .btn.primary');
+    await page.waitForSelector('#kuIsi .alert.ok:has-text("menyala")');
+    const tgt2 = await targetDb();
+    await page.click('#kuTab [data-t="neraca"]');
+    await page.waitForSelector('#kuIsi tr[data-akun="2102"]');
+    assert.match(await page.textContent('#kuIsi .alert'), /Neraca seimbang/);
+    assert.deepStrictEqual([await nilaiAkun('1301'), await nilaiAkun('2102')], [Math.round(tgt2.dagang), Math.round(tgt2.belum_ditagih)]);
+    assert.match(await page.textContent('#kuIsi'), /Persediaan mengikuti hitungan di tab Persediaan/);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.selectOption('#kuSumber', 'otomatis');
+    await page.waitForSelector('#kuIsi .pill:has-text("HPP & persediaan")');
+    await page.click('#kuTab [data-t="persediaan"]');
+    await page.waitForSelector('#psOtomatis');
+    await page.click('#psOtomatis');
+    await page.click('.modal-kaki .btn.primary');
+    await page.waitForSelector('#kuIsi .alert.warn:has-text("belum menyala")');
+    assert.deepStrictEqual(await db("select hpp_otomatis from keuangan_toko where kode_toko = 'TRP'"), [{ hpp_otomatis: false }]);
+    ok('keuangan persediaan (owner): nilai dagang / BS / dalam perjalanan / belum ditagih = hitungan database, harga pokok dari faktur (Coly → Biji, tanpa PPN) & pricelist, cari & Excel, pilih surat jalan faktur (nomor salah ditolak), jurnal HPP otomatis dinyalakan → neraca = hitungan & seimbang, dimatikan lagi');
+
     // AR: hanya Keuangan → Faktur & Pembayaran; tanpa pencocokan buku & tombol batal pembayaran
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
@@ -1608,7 +1675,7 @@ function pdfTeks(halaman) {
     ok('staf toko: menu hanya Stok & Barang dan Laporan, halaman lain dialihkan, Mutasi Item tanpa kolom Penjualan (layar & Excel), Penerimaan & Retur hanya tokonya');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
-    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k));
+    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k));
     assert.deepStrictEqual(nyata, [], `error di konsol browser:\n${nyata.join('\n')}`);
     ok('tidak ada error JavaScript di konsol browser');
     console.log(`\n${lulus} uji browser lulus · tangkapan layar: ${OUT}`);

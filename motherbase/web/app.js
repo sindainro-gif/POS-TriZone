@@ -2745,9 +2745,9 @@ async function hAsisten(el) {
 
 // ================================================================ Kerangka aplikasi
 // ---------------------------------------------------------------- Keuangan (uji coba Pamulang)
-// Neraca, Laba Rugi, Jurnal, Buku Besar, Bank, dan saldo awal. Jurnal penjualan, deposit pesanan, dan mutasi bank dihitung
-// otomatis; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, batal jurnal / upload: owner.
-const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], faktur: ['info', 'Faktur pemasok'], pembayaran: ['info', 'Bayar pemasok'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+// Neraca, Laba Rugi, Jurnal, Buku Besar, Bank, Faktur & Pembayaran, Persediaan, dan saldo awal. Jurnal penjualan, deposit pesanan,
+// mutasi bank, faktur, pembayaran, dan HPP (bila dinyalakan owner) dihitung otomatis; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, batal jurnal / upload: owner.
+const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], faktur: ['info', 'Faktur pemasok'], pembayaran: ['info', 'Bayar pemasok'], persediaan: ['info', 'HPP & persediaan'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
 // Rekening bank toko (akun) dan rupiah dengan sen untuk mutasi bank
 const REK_BANK = [['1103', 'BCA'], ['1104', 'BTN']];
 const rpSen = (v) => (v === null || v === undefined || v === '' ? '-' : `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(v))}`);
@@ -2770,6 +2770,7 @@ async function hKeuangan(el) {
   }
   const f = S.keuangan || (S.keuangan = { toko: daftar[0].kode_toko, tab: isAR() ? 'faktur' : 'neraca', per: hariIni(), akun: '1101', nol: false, sumber: '', rek: '', status: 'belum',
     ap: 'ringkas', apStatus: 'terbuka', apPemasok: '' });
+  Object.assign(f, { ps: f.ps || 'ringkas', psFilter: f.psFilter || 'berstok', psCari: f.psCari || '' });
   if (!daftar.some((t) => t.kode_toko === f.toko)) f.toko = daftar[0].kode_toko;
   if (isAR()) f.tab = 'faktur';
   const akunList = isAR() ? [] : S.akunKeuangan || (S.akunKeuangan = await rpc('keuangan_daftar_akun'));
@@ -2777,10 +2778,10 @@ async function hKeuangan(el) {
   const labelToko = () => `${f.toko} ${info().nama}`;
   const akunNama = (k) => { const a = akunList.find((x) => x.kode === k); return a ? a.nama : k; };
   const TAB = isAR() ? [['faktur', 'Faktur & Pembayaran']]
-    : [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['faktur', 'Faktur & Pembayaran'], ['pengaturan', 'Saldo awal & pengaturan']];
+    : [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['faktur', 'Faktur & Pembayaran'], ['persediaan', 'Persediaan'], ['pengaturan', 'Saldo awal & pengaturan']];
 
   el.innerHTML = `${head('Keuangan', isAR() ? 'Faktur pemasok dari Accurate, pembayaran ke pemasok, dan pembagiannya ke faktur.'
-    : 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone, mutasi bank, serta faktur & pembayaran pemasok dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
+    : 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone, mutasi bank, faktur & pembayaran pemasok, serta HPP & nilai persediaan dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
     `<select id="kuToko" aria-label="Toko">${daftar.map((t) => `<option value="${esc(t.kode_toko)}" ${t.kode_toko === f.toko ? 'selected' : ''}>${esc(t.kode_toko)} · ${esc(t.nama)}</option>`).join('')}</select>`)}
     ${tabs('kuTab', TAB, f.tab)}
     <div id="kuInfo"></div>
@@ -2817,7 +2818,7 @@ async function hKeuangan(el) {
       k.innerHTML = `${cekNol()}${kontrolPeriode()}${tombolUnduh}`;
       pasangPeriode(el, muat);
     } else if (f.tab === 'jurnal') {
-      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank, faktur)</option>
+      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank, faktur, HPP)</option>
           <option value="manual">Manual &amp; saldo awal</option></select>${kontrolPeriode()}<button class="btn sm primary" id="kuBaru">Jurnal manual baru</button>${tombolUnduh}`;
       $('#kuSumber', el).value = f.sumber;
       $('#kuSumber', el).addEventListener('change', (e) => { f.sumber = e.target.value; muat(); });
@@ -2843,6 +2844,8 @@ async function hKeuangan(el) {
       pasangPeriode(el, muat);
     } else if (f.tab === 'faktur') {
       kontrolFaktur(k);
+    } else if (f.tab === 'persediaan') {
+      kontrolPersediaan(k);
     } else {
       k.innerHTML = '';
     }
@@ -2868,6 +2871,7 @@ async function hKeuangan(el) {
       else if (f.tab === 'bukubesar') await muatBukuBesar(box, masih);
       else if (f.tab === 'bank') await muatBank(box, masih);
       else if (f.tab === 'faktur') await muatFaktur(box, masih);
+      else if (f.tab === 'persediaan') await muatPersediaan(box, masih);
       else await muatPengaturan(box, masih);
     } catch (e) { if (masih()) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
@@ -2910,7 +2914,7 @@ async function hKeuangan(el) {
           <tr><td colspan="2"><b>EKUITAS</b></td></tr>${kelompokHtml(ner.ekuitas)}${total('JUMLAH EKUITAS', ner.totalEkuitas)}
           ${total('JUMLAH LIABILITAS DAN EKUITAS', ner.totalKanan)}</tbody></table></div>
       </div>
-      <p class="muted small" style="margin-bottom:0">Klik akun untuk melihat buku besarnya. Bank BCA dan BTN mengikuti mutasi yang diupload di tab Bank. Persediaan, HPP, dan faktur pembelian menyusul di fase berikutnya; sampai saat itu dicatat lewat jurnal manual.</p>`;
+      <p class="muted small" style="margin-bottom:0">Klik akun untuk melihat buku besarnya. Bank BCA dan BTN mengikuti mutasi yang diupload di tab Bank. ${info().hpp_otomatis ? 'Persediaan mengikuti hitungan di tab Persediaan (stok Trizone × harga pokok).' : 'Persediaan = saldo awal + faktur pemasok, sampai owner menyalakan jurnal HPP otomatis di tab Persediaan.'}</p>`;
     pasangKlikAkun(box, data.tanggal_mulai, per);
     unduh = () => unduhXlsxAoa(`Neraca_${f.toko}_${per}.xlsx`, [['Neraca', MbKeuangan.aoaNeraca(ner, { toko: labelToko(), per: fmtTgl(per) }), [8, 48, 18]]]);
   }
@@ -2932,7 +2936,8 @@ async function hKeuangan(el) {
         ${bag('Pendapatan Lain', lr.lain)}${total('LABA SEBELUM PAJAK', lr.labaSebelumPajak)}
         ${bag('Pajak Penghasilan', lr.pajak)}${total('LABA BERSIH', lr.labaBersih)}
       </tbody></table></div>
-      <p class="muted small" style="margin-bottom:0">HPP belum dihitung otomatis (menunggu nilai persediaan di fase berikutnya), jadi laba di sini masih sementara.</p>`;
+      <p class="muted small" style="margin-bottom:0">${info().hpp_otomatis ? 'HPP dihitung per bulan dari nilai persediaan (tab Persediaan); bulan berjalan dihitung sampai tanggal akhir periode.'
+        : 'HPP belum dijurnal: owner bisa menyalakan jurnal HPP otomatis di tab Persediaan setelah harga pokok barang dicek. Sampai saat itu laba di sini masih sementara.'}</p>`;
     pasangKlikAkun(box, p.dari, p.sampai);
     unduh = () => unduhXlsxAoa(`LabaRugi_${f.toko}_${p.dari}_${p.sampai}.xlsx`,
       [['Laba Rugi', MbKeuangan.aoaLabaRugi(lr, { toko: labelToko(), dari: fmtTgl(p.dari), sampai: fmtTgl(p.sampai) }), [8, 48, 18]]]);
@@ -3062,7 +3067,7 @@ async function hKeuangan(el) {
         <label class="f">Penjualan Transfer masuk ke<select id="kuTransfer" ${dis}>${['1103', '1104'].map((k) => `<option value="${k}" ${t.akun_transfer === k ? 'selected' : ''}>${k} · ${esc(akunNama(k))}</option>`).join('')}</select></label>
         <div class="f" style="display:grid;align-content:end">${bolehUbah ? '<button class="btn" id="kuSimpanAtur">Simpan pengaturan</button>' : ''}</div>
       </div>
-      <p class="muted small">Riwayat stok toko ini disimpan permanen${t.riwayat_stok_sejak ? ` (tersedia sejak ${esc(fmtWaktu(t.riwayat_stok_sejak))})` : ''}, untuk nilai persediaan per tanggal di fase berikutnya.</p>
+      <p class="muted small">Riwayat stok toko ini disimpan permanen${t.riwayat_stok_sejak ? ` (tersedia sejak ${esc(fmtWaktu(t.riwayat_stok_sejak))})` : ''}, untuk nilai persediaan per tanggal (tab <b>Persediaan</b>).</p>
       <h3 style="margin:16px 0 4px">Saldo awal per ${esc(fmtTgl(t.tanggal_mulai))}</h3>
       <p class="muted small" style="margin-top:0">Isi saldo tiap akun pada hari pembukuan dimulai: kas di laci, saldo bank, nilai persediaan saat buka, inventaris, utang ke pemasok,
         dan <b>Uang Muka Pelanggan</b> = deposit pesanan yang belum diambil. Selisih debit dan kredit otomatis masuk <b>3102 Ekuitas Saldo Awal</b>.</p>
@@ -3865,6 +3870,210 @@ async function hKeuangan(el) {
   }
 
   // Upload export "Rincian Faktur Penjualan" (Accurate pemasok, mis. kantor pusat) atau "Rincian Faktur Pembelian"
+  // ---------------------------------------------------------------- Persediaan & HPP (owner & admin kantor)
+  // Nilai stok = stok Trizone × harga pokok rata-rata dari faktur; HPP per bulan = awal + pembelian − akhir. Jurnalnya baru
+  // masuk pembukuan setelah owner menyalakan "Jurnal HPP otomatis".
+  const SUMBER_HARGA = { faktur: ['ok', 'Faktur'], pricelist: ['warn', 'Pricelist kantor'], tanpa_harga: ['bad', 'Tanpa harga'] };
+  const labelBulan = (b) => (b.akhir_bulan ? new Date(`${b.tanggal}T00:00:00Z`).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : `${fmtTgl(b.dari)} – ${fmtTgl(b.tanggal)} (sementara)`);
+
+  function kontrolPersediaan(k) {
+    k.innerHTML = `<select id="psLihat" aria-label="Tampilan"><option value="ringkas">Ringkasan & HPP per bulan</option><option value="barang">Harga pokok per barang</option>
+        <option value="dokumen">Dalam perjalanan, belum ditagih & opname</option></select>
+      <span class="muted small">Per</span><input type="date" id="psPer" value="${esc(f.per)}" aria-label="Per tanggal">${tombolUnduh}`;
+    $('#psLihat', el).value = f.ps;
+    $('#psLihat', el).addEventListener('change', (e) => { f.ps = e.target.value; muat(); });
+    $('#psPer', el).addEventListener('change', (e) => { f.per = e.target.value || hariIni(); muat(); });
+  }
+
+  async function muatPersediaan(box, masih) {
+    const per = f.per;
+    const arg = { p_kode_toko: f.toko, p_per: per };
+    $('#kuJudul', el).textContent = `${{ ringkas: 'Persediaan & HPP', barang: 'Harga pokok per barang', dokumen: 'Dalam perjalanan, belum ditagih & opname' }[f.ps]} ${labelToko()}`;
+    if (per < info().tanggal_mulai) {
+      box.innerHTML = `<div class="kosong">Tanggal ini sebelum pembukuan dimulai (${esc(fmtTgl(info().tanggal_mulai))}).</div>`;
+      return;
+    }
+    if (f.ps === 'ringkas') {
+      const [ps, brg] = await Promise.all([rpc('keuangan_persediaan', arg), rpc('keuangan_persediaan_barang', arg)]);
+      if (masih()) tampilRingkasPersediaan(box, ps, brg);
+    } else if (f.ps === 'barang') {
+      const brg = await rpc('keuangan_persediaan_barang', arg);
+      if (masih()) tampilBarangPersediaan(box, brg, per);
+    } else {
+      const dok = await rpc('keuangan_persediaan_dokumen', arg);
+      if (masih()) tampilDokumenPersediaan(box, dok, per);
+    }
+  }
+
+  function tampilRingkasPersediaan(box, ps, brg) {
+    const akhir = ps.bulan[ps.bulan.length - 1];
+    const hitung = (s) => brg.filter((b) => b.sumber === s && (Number(b.dagang) || Number(b.rusak))).length;
+    const tanpa = hitung('tanpa_harga');
+    const pricelist = hitung('pricelist');
+    const minus = brg.filter((b) => Number(b.dagang) < 0 || Number(b.rusak) < 0).length;
+    $('#kuSub', el).textContent = `per ${fmtTgl(ps.per)} · pembukuan mulai ${fmtTgl(ps.tanggal_mulai)} · ${num(brg.filter((b) => Number(b.dagang) || Number(b.rusak)).length)} barang berstok`;
+    const stat = [
+      ['Persediaan dagang', rp(akhir.dagang), 'Display, Gudang Utama, Gudang Shopee'],
+      ['Persediaan rusak', rp(akhir.rusak), 'Gudang BS'],
+      ['Dalam perjalanan', rp(akhir.perjalanan), 'faktur ada, barang belum diterima toko'],
+      ['Belum ditagih', rp(akhir.belum_ditagih), 'barang sudah diterima, faktur belum ada'],
+    ].map(([l, v, s]) => `<div class="card stat" style="margin:0"><div class="label">${l}</div><div class="nilai">${v}</div><div class="sub">${s}</div></div>`).join('');
+    const tombol = isOwner() ? `<button class="btn sm ${ps.hpp_otomatis ? '' : 'primary'}" id="psOtomatis">${ps.hpp_otomatis ? 'Matikan' : 'Nyalakan'} jurnal HPP otomatis</button>` : '';
+    const status = ps.hpp_otomatis
+      ? `<div class="alert ok" style="margin-bottom:12px">Jurnal HPP otomatis <b>menyala</b>: Persediaan di neraca dan HPP di laba rugi mengikuti hitungan ini. ${tombol}</div>`
+      : `<div class="alert warn" style="margin-bottom:12px">Jurnal HPP otomatis <b>belum menyala</b>: angka di bawah hanya hitungan dan belum masuk neraca &amp; laba rugi.
+          Periksa dulu harga pokok barang, lalu owner menyalakannya. ${tombol}</div>`;
+    const tanda = [
+      tanpa ? `<li><b>${num(tanpa)}</b> barang berstok belum punya harga (tidak ada di faktur maupun pricelist kantor), dihitung Rp 0.</li>` : '',
+      pricelist ? `<li><b>${num(pricelist)}</b> barang memakai harga beli pricelist kantor karena belum ada fakturnya.</li>` : '',
+      minus ? `<li><b>${num(minus)}</b> barang stoknya minus di Trizone.</li>` : '',
+    ].join('');
+    const selisihAwal = Number(ps.awal_saldo) - Number(ps.awal_hitung);
+    const pil = (n) => (Math.abs(n) < 0.5 ? '<span class="pill ok">Cocok</span>' : '<span class="pill warn">Belum cocok</span>');
+    const KOL = [['awal', 'Persediaan awal'], ['pembelian', 'Pembelian'], ['akhir', 'Persediaan akhir'], ['hpp', 'HPP'], ['hpp_jual', 'Harga pokok penjualan'],
+      ['selisih_opname', 'Selisih opname'], ['selisih_rusak', 'Selisih opname BS']];
+    box.innerHTML = `${status}<div class="grid g4" style="margin-bottom:14px">${stat}</div>
+      ${tanda ? `<div class="alert" style="margin-bottom:12px"><ul style="margin:0;padding-left:18px">${tanda}</ul>
+        <span class="muted small">Lihat tampilan <b>Harga pokok per barang</b>.</span></div>` : ''}
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Bulan</th>${KOL.map(([, j]) => `<th class="num">${esc(j)}</th>`).join('')}</tr></thead><tbody id="psBulan">
+        ${ps.bulan.map((b) => `<tr><td><b>${esc(labelBulan(b))}</b></td>${KOL.map(([k]) => `<td class="num">${k === 'hpp' ? `<b>${rp(b[k])}</b>` : rp(b[k])}</td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>
+      <p class="muted small">Persediaan = dagang + rusak + dalam perjalanan − belum ditagih. HPP = persediaan awal + pembelian − persediaan akhir; selisih opname
+        (barang hilang / lebih saat dihitung) dipisah supaya terlihat. Bulan berjalan dihitung sampai tanggal yang dipilih. Harga pokok = rata-rata tertimbang per Biji
+        dari faktur yang barangnya sudah diterima toko.</p>
+      <div class="card" style="margin:14px 0 0;max-width:720px"><h3 style="margin-top:0">Saldo awal persediaan</h3><table class="tbl"><tbody>
+        <tr><td>Hitungan stok per ${esc(fmtTgl(ps.awal_rinci ? ps.awal_rinci.tanggal : ps.tanggal_mulai))} × harga pokok (faktur sebelum mulai / pricelist)</td><td class="num">${rp(ps.awal_hitung)}</td></tr>
+        <tr><td>Saldo awal yang diisi (Persediaan dagang, rusak, dalam perjalanan − belum ditagih)</td><td class="num">${rp(ps.awal_saldo)}</td></tr>
+        <tr><td><b>Selisih</b></td><td class="num"><b>${rp(selisihAwal)}</b> ${pil(selisihAwal)}</td></tr></tbody></table>
+        <p class="muted small" style="margin-bottom:0">Bila belum cocok, selisihnya ikut masuk HPP bulan pertama. Perbaiki saldo awal di tab <b>Saldo awal &amp; pengaturan</b> bila perlu.</p></div>`;
+    const b = $('#psOtomatis', box);
+    if (b) {
+      b.addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+        const nyala = !ps.hpp_otomatis;
+        const ok = await konfirmasi(nyala ? 'Nyalakan jurnal HPP otomatis?' : 'Matikan jurnal HPP otomatis?', nyala
+          ? `Persediaan di neraca dan HPP di laba rugi ${esc(info().nama)} akan mengikuti hitungan ini, sejak ${esc(fmtTgl(ps.tanggal_mulai))}.`
+          : 'Persediaan di neraca kembali ke saldo awal + faktur, dan HPP tidak dijurnal.', nyala ? 'Nyalakan' : 'Matikan');
+        if (!ok) return;
+        await rpc('keuangan_persediaan_atur', { p_kode_toko: f.toko, p_otomatis: nyala });
+        info().hpp_otomatis = nyala;
+        toast(nyala ? 'Jurnal HPP otomatis menyala.' : 'Jurnal HPP otomatis dimatikan.');
+        muat();
+      }));
+    }
+    unduh = () => unduhXlsxAoa(`Persediaan_${f.toko}_${ps.per}.xlsx`, [['HPP per bulan', [
+      [`Persediaan & HPP ${labelToko()}`], [`Per ${fmtTgl(ps.per)}`], [],
+      ['Bulan', 'Persediaan dagang', 'Persediaan rusak', 'Dalam perjalanan', 'Belum ditagih', ...KOL.map(([, j]) => j)],
+      ...ps.bulan.map((x) => [labelBulan(x), ...['dagang', 'rusak', 'perjalanan', 'belum_ditagih', ...KOL.map(([k]) => k)].map((k) => Number(x[k])) ]),
+    ], [28, 16, 16, 16, 16, 16, 16, 16, 16, 18, 16, 16]]]);
+  }
+
+  function tampilBarangPersediaan(box, brg, per) {
+    const berstok = (b) => Number(b.dagang) || Number(b.rusak);
+    const FILTER = [['berstok', 'Barang berstok'], ['tanpa_harga', 'Tanpa harga'], ['pricelist', 'Harga pricelist'], ['minus', 'Stok minus'], ['beli', 'Dibeli bulan ini'], ['semua', 'Semua']];
+    const cocok = (b) => ({ berstok: berstok(b), tanpa_harga: b.sumber === 'tanpa_harga' && berstok(b), pricelist: b.sumber === 'pricelist' && berstok(b),
+      minus: Number(b.dagang) < 0 || Number(b.rusak) < 0, beli: Number(b.beli_biji) !== 0, semua: true }[f.psFilter]);
+    const jumlah = brg.filter(berstok).reduce((s, b) => s + Number(b.nilai), 0);
+    $('#kuSub', el).textContent = `per ${fmtTgl(per)} · ${num(brg.filter(berstok).length)} barang berstok · nilai ${rp(jumlah)}`;
+    box.innerHTML = `<div class="row" style="gap:8px;margin-bottom:10px"><select id="psFilter" aria-label="Saring">${FILTER.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
+        <input id="psCari" placeholder="Cari SKU / nama" value="${esc(f.psCari)}" aria-label="Cari barang" style="max-width:240px"></div><div id="psBarang"></div>
+      <p class="muted small" style="margin-bottom:0">Harga pokok per Biji. <b>Faktur</b> = rata-rata faktur yang barangnya sudah diterima;
+        <b>Pricelist kantor</b> = harga beli di Master Barang karena belum ada faktur; <b>Tanpa harga</b> = dihitung Rp 0.
+        Dagang = Display + Gudang Utama + Gudang Shopee; BS = Gudang BS.</p>`;
+    $('#psFilter', box).value = f.psFilter;
+    const isi = () => {
+      const c = f.psCari.trim().toLowerCase();
+      const rows = brg.filter((b) => cocok(b) && (!c || b.sku.toLowerCase().includes(c) || String(b.nama || '').toLowerCase().includes(c)));
+      $('#psBarang', box).innerHTML = `${tabel([
+        { k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` },
+        { k: 'nama', judul: 'Nama barang', fmt: (v, r) => `${esc(v || '-')}${r.kategori ? ` <span class="muted small">${esc(r.kategori)}</span>` : ''}` },
+        { k: 'dagang', judul: 'Stok dagang (Biji)', num: true, fmt: (v) => (Number(v) < 0 ? `<span class="pill bad">${num(v, 3)}</span>` : num(v, 3)) },
+        { k: 'rusak', judul: 'BS', num: true, fmt: (v) => (Number(v) ? num(v, 3) : '<span class="muted">-</span>') },
+        { k: 'harga', judul: 'Harga pokok / Biji', num: true, fmt: (v) => (v === null ? '<span class="muted">-</span>' : rpSen(Math.round(Number(v) * 100) / 100)) },
+        { k: 'sumber', judul: 'Sumber harga', fmt: (v) => pill(SUMBER_HARGA, v) },
+        { k: 'nilai', judul: 'Nilai', num: true, fmt: (v) => rp(v) },
+      ], rows.slice(0, 500), { kosong: 'Tidak ada barang.' })}${rows.length > 500 ? `<p class="muted small">Menampilkan 500 dari ${num(rows.length)} barang. Unduh Excel untuk semuanya.</p>` : ''}`;
+    };
+    isi();
+    $('#psFilter', box).addEventListener('change', (e) => { f.psFilter = e.target.value; isi(); });
+    $('#psCari', box).addEventListener('input', (e) => { f.psCari = e.target.value; isi(); });
+    unduh = () => unduhXlsxAoa(`Harga_pokok_${f.toko}_${per}.xlsx`, [['Harga pokok', [
+      [`Harga pokok & nilai persediaan ${labelToko()}`], [`Per ${fmtTgl(per)}`], [],
+      ['SKU', 'Nama barang', 'Kategori', 'Stok dagang (Biji)', 'Stok BS (Biji)', 'Harga pokok / Biji', 'Sumber harga', 'Nilai', 'Dibeli bulan ini (Biji)', 'Nilai beli bulan ini'],
+      ...brg.map((b) => [b.sku, b.nama || '', b.kategori || '', Number(b.dagang), Number(b.rusak), b.harga === null ? '' : Number(b.harga),
+        (SUMBER_HARGA[b.sumber] || [])[1] || b.sumber, Number(b.nilai), Number(b.beli_biji), Number(b.beli_nilai)]),
+    ], [14, 40, 14, 14, 12, 16, 16, 16, 16, 16]]]);
+  }
+
+  function tampilDokumenPersediaan(box, dok, per) {
+    const sjTeks = (r) => (r.sj || []).map((s) => `<span class="mono">${esc(s.no_sj)}</span> ${s.diterima ? `<span class="pill ok">diterima ${esc(fmtTgl(s.diterima))}</span>` : '<span class="pill warn">belum diterima</span>'}`).join('<br>');
+    const jml = (rows) => rows.reduce((s, r) => s + Number(r.nilai), 0);
+    $('#kuSub', el).textContent = `per ${fmtTgl(per)} · dalam perjalanan ${rp(jml(dok.perjalanan))} · belum ditagih ${rp(jml(dok.belum_ditagih))}`;
+    const aksiSj = (r) => `<button class="btn sm" data-sj="${r.id}">Pilih surat jalan</button>`;
+    box.innerHTML = `<h3 style="margin:0 0 6px">Faktur dalam perjalanan</h3>
+      <p class="muted small" style="margin-top:0">Faktur yang surat jalannya (No. Pengiriman) belum diterima di Penerimaan Barang Trizone. Bila nomornya salah ketik, pilih surat jalan yang benar.</p>
+      ${tabel([{ k: 'nomor', judul: 'Faktur', fmt: (v, r) => `<span class="mono">${esc(v)}</span><div class="muted small">${esc(r.pemasok)}</div>` },
+        { k: 'tanggal', judul: 'Tanggal', fmt: (v) => esc(fmtTgl(v)) },
+        { k: 'sj', judul: 'Surat jalan', fmt: (v, r) => `${sjTeks(r)}${r.manual ? ' <span class="muted small">(dipilih admin)</span>' : ''}` },
+        { k: 'nilai', judul: 'Nilai', num: true, fmt: (v) => rp(v) }, { k: 'id', judul: '', fmt: (v, r) => aksiSj(r) }], dok.perjalanan, { kosong: 'Tidak ada barang dalam perjalanan.' })}
+      <h3 style="margin:18px 0 6px">Barang diterima, faktur belum ada</h3>
+      <p class="muted small" style="margin-top:0">Penerimaan Barang di Trizone yang belum ada fakturnya (Hutang Pembelian Belum Ditagih), dinilai dengan harga pokok.</p>
+      ${tabel([{ k: 'no_sj', judul: 'Surat jalan', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'tanggal', judul: 'Diterima', fmt: (v) => esc(fmtTgl(v)) },
+        { k: 'supplier', judul: 'Supplier', fmt: (v) => esc(v || '-') }, { k: 'biji', judul: 'Biji', num: true, fmt: (v) => num(v, 3) },
+        { k: 'nilai', judul: 'Nilai', num: true, fmt: (v, r) => `${rp(v)}${Number(r.tanpa_harga) ? ` <span class="pill bad" title="Barang tanpa harga">${num(r.tanpa_harga)} tanpa harga</span>` : ''}` }],
+        dok.belum_ditagih, { kosong: 'Semua barang yang diterima sudah ada fakturnya.' })}
+      <h3 style="margin:18px 0 6px">Faktur tanpa surat jalan</h3>
+      <p class="muted small" style="margin-top:0">Faktur tanpa No. Pengiriman dianggap barangnya sudah diterima pada tanggal faktur.</p>
+      ${tabel([{ k: 'nomor', judul: 'Faktur', fmt: (v, r) => `<span class="mono">${esc(v)}</span><div class="muted small">${esc(r.pemasok)}</div>` },
+        { k: 'tanggal', judul: 'Tanggal', fmt: (v) => esc(fmtTgl(v)) },
+        { k: 'manual', judul: 'Keterangan', fmt: (v) => (v ? 'Dipilih admin: diterima tanpa surat jalan' : '<span class="pill warn">No. Pengiriman kosong</span>') },
+        { k: 'nilai', judul: 'Nilai', num: true, fmt: (v) => rp(v) }, { k: 'id', judul: '', fmt: (v, r) => aksiSj(r) }], dok.tanpa_sj, { kosong: 'Tidak ada.' })}
+      <h3 style="margin:18px 0 6px">Stok opname</h3>
+      <p class="muted small" style="margin-top:0">Nilai selisih = (fisik − sistem) × harga pokok; minus = barang hilang. Sudah termasuk di HPP, ditampilkan terpisah per bulan.</p>
+      ${tabel([{ k: 'no_op', judul: 'No. OP', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'zona', judul: 'Gudang', fmt: (v) => esc(ZONA_TOKO[v] || v) },
+        { k: 'tanggal', judul: 'Tanggal', fmt: (v) => esc(fmtTgl(v)) }, { k: 'plus_qty', judul: 'Lebih (Biji)', num: true, fmt: (v) => num(v, 3) },
+        { k: 'minus_qty', judul: 'Kurang (Biji)', num: true, fmt: (v) => num(v, 3) },
+        { k: 'nilai', judul: 'Nilai selisih', num: true, fmt: (v) => (Number(v) < 0 ? `<span class="pill bad">${rp(v)}</span>` : rp(v)) }],
+        dok.opname, { kosong: 'Belum ada stok opname sejak pembukuan dimulai.' })}`;
+    box.querySelectorAll('[data-sj]').forEach((b) => b.addEventListener('click', () => {
+      const r = [...dok.perjalanan, ...dok.tanpa_sj].find((x) => String(x.id) === b.dataset.sj);
+      if (r) formSuratJalan(r, dok.penerimaan);
+    }));
+    unduh = () => unduhXlsxAoa(`Persediaan_dokumen_${f.toko}_${per}.xlsx`, [
+      ['Dalam perjalanan', [['Faktur', 'Pemasok', 'Tanggal', 'Surat jalan', 'Nilai'],
+        ...dok.perjalanan.map((r) => [r.nomor, r.pemasok, r.tanggal, (r.sj || []).map((s) => `${s.no_sj} ${s.diterima ? `diterima ${s.diterima}` : 'belum diterima'}`).join(', '), Number(r.nilai)])], [18, 28, 12, 40, 16]],
+      ['Belum ditagih', [['Surat jalan', 'Diterima', 'Supplier', 'Biji', 'Nilai'], ...dok.belum_ditagih.map((r) => [r.no_sj, r.tanggal, r.supplier || '', Number(r.biji), Number(r.nilai)])], [20, 12, 24, 12, 16]],
+      ['Tanpa surat jalan', [['Faktur', 'Pemasok', 'Tanggal', 'Nilai'], ...dok.tanpa_sj.map((r) => [r.nomor, r.pemasok, r.tanggal, Number(r.nilai)])], [18, 28, 12, 16]],
+      ['Opname', [['No. OP', 'Gudang', 'Tanggal', 'Lebih (Biji)', 'Kurang (Biji)', 'Nilai selisih'],
+        ...dok.opname.map((r) => [r.no_op, ZONA_TOKO[r.zona] || r.zona, r.tanggal, Number(r.plus_qty), Number(r.minus_qty), Number(r.nilai)])], [18, 16, 12, 12, 12, 16]],
+    ]);
+  }
+
+  // Pilih surat jalan untuk satu faktur: nomor dari Penerimaan Barang, atau diterima tanpa surat jalan, atau kembali ke No. Pengiriman
+  function formSuratJalan(r, penerimaan) {
+    const sekarang = (r.sj || []).map((s) => s.no_sj).join(', ');
+    modal({
+      judul: `Surat jalan faktur ${r.nomor}`,
+      isi: `<p class="muted small" style="margin-top:0">${esc(r.pemasok)} · ${esc(fmtTgl(r.tanggal))} · ${rp(r.nilai)}</p>
+        <label class="f">No. surat jalan di Penerimaan Barang (pisahkan dengan koma bila lebih dari satu)
+          <input id="sjNo" list="sjDaftar" value="${esc(sekarang)}" placeholder="mis. DO.2026.12.00021" autocomplete="off"></label>
+        <datalist id="sjDaftar">${penerimaan.map((p) => `<option value="${esc(p.no_sj)}">${esc(fmtTgl(p.tanggal))}</option>`).join('')}</datalist>
+        <label class="row small" style="gap:6px;margin-top:10px"><input type="checkbox" id="sjTanpa"> Barang diterima tanpa surat jalan (dianggap diterima pada tanggal faktur)</label>
+        <p class="muted small" style="margin-bottom:0">Kosongkan lalu simpan untuk kembali memakai No. Pengiriman di faktur.</p>`,
+      aksi: [
+        { label: 'Batal' },
+        { label: 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+          const tanpa = $('#sjTanpa', m).checked;
+          const no = tanpa ? ['-'] : $('#sjNo', m).value.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+          await rpc('keuangan_persediaan_atur_sj', { p_faktur_id: r.id, p_no_sj: no });
+          tutup();
+          toast(no.length ? 'Surat jalan faktur disimpan.' : 'Faktur kembali memakai No. Pengiriman.');
+          muat();
+        } },
+      ],
+    });
+  }
+
   function formUploadFaktur() {
     let hasil = null;
     let namaFile = '';
