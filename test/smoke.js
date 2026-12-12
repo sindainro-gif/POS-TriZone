@@ -1144,7 +1144,7 @@ app.on('browser-window-created', (_e, win) => {
         throw new Error('peran Manukan seharusnya sama dengan Gudang tanpa Retur Barang');
       }
       await shot('11-login-mira-manukan');
-      for (const [name, pin, want] of [['Rina', '222222', 'checkout,orders,products,shift'], ['Budi', '333333', 'orders,transfers,returns,receiving,opname,products,barcode']]) {
+      for (const [name, pin, want] of [['Rina', '222222', 'checkout,orders,products,barcode,shift'], ['Budi', '333333', 'orders,transfers,returns,receiving,opname,products,barcode']]) {
         await run(`document.querySelector('#logoutBtn').click()`);
         await wait(1500);
         await run(`document.querySelector('#lgPin').value='999999'; document.querySelector('#lgName').value=${JSON.stringify(name)}; document.querySelector('#lgBtn').click();`);
@@ -1173,6 +1173,33 @@ app.on('browser-window-created', (_e, win) => {
           const cB = await run(`window.posBridge.call('receptions:cancel', { id: ${rcB.id}, reason: 'Salah surat jalan', approver_pin: '765432' })`);
           console.log('batal penerimaan (Gudang):', JSON.stringify(cB.ok ? [cB.data.cancelled_by, cB.data.cancel_approved_by] : cB.error));
           if (!cB.ok || cB.data.cancelled_by !== 'Budi' || svc.getProduct('SBN-005').warehouse_stock !== whB - 4) throw new Error('Gudang tidak bisa membatalkan penerimaan dengan PIN Pembatalan');
+        }
+        // Cetak Barcode: Kasir boleh mencetak (dari Daftar Barang → Barcode), tapi tidak bisa mengubah desain label
+        if (name === 'Rina') {
+          await run(`go('products')`);
+          await wait(800);
+          const sku = await run(`document.querySelector('#pdBody [data-label]').dataset.label`);
+          await run(`document.querySelector('#pdBody [data-label]').click()`);
+          await wait(1200);
+          const kLb = await run(`(async () => {
+            const sku = ${JSON.stringify(sku)};
+            const call = (ch, a) => window.posBridge.call(ch, a);
+            const deny = (r) => !r.ok && /Akses ditolak/.test(r.error);
+            return { view: state.view, queue: [...document.querySelectorAll('#lbQueue tr[data-i]')].some((r) => r.innerText.includes(sku)),
+              setup: !document.querySelector('#lbSetupToggle').classList.contains('hidden'), papers: document.querySelectorAll('#lbPaper option').length,
+              recs: (await call('labels:receptions', {})).ok, recList: deny(await call('receptions:list', {})),
+              save: deny(await call('labels:saveDesign', { name: 'X' })), del: deny(await call('labels:deleteDesign', { id: 1 })), def: deny(await call('labels:setDefault', { id: 1 })) };
+          })()`);
+          const beforeK = new Set(fs.readdirSync(out).filter((x) => x.startsWith('Label_')));
+          await wait(1100); // nama PDF label per detik
+          await run(`document.querySelector('#lbPrint').click()`);
+          await wait(2500);
+          const kPdf = fs.readdirSync(out).find((x) => x.startsWith('Label_') && !beforeK.has(x));
+          console.log('Cetak Barcode (Kasir):', JSON.stringify({ ...kLb, kPdf }));
+          await shot('11b-kasir-cetak-barcode');
+          if (kLb.view !== 'barcode' || !kLb.queue || kLb.setup || !kLb.papers || !kLb.recs || !kLb.recList || !kLb.save || !kLb.del || !kLb.def || !kPdf) {
+            throw new Error('Kasir seharusnya bisa mencetak barcode tanpa mengubah desain label');
+          }
         }
         // Buka laci: Kasir & Admin saja
         const drw = await run(`window.posBridge.call('drawer:open')`);

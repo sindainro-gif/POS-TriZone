@@ -127,7 +127,7 @@ app.on('browser-window-created', (_e, win) => {
       // Peran Kasir: menu Pengaturan & Mutasi tersembunyi, perintah admin ditolak
       const nav = await run(`[...document.querySelectorAll('.nav-btn')].filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.view).join(',')`);
       console.log('menu kasir:', nav);
-      if (nav !== 'checkout,orders,products,shift') throw new Error('menu kasir tidak sesuai peran');
+      if (nav !== 'checkout,orders,products,barcode,shift') throw new Error('menu kasir tidak sesuai peran');
       const denied = await run(`window.posBridge.call('device:get')`);
       if (denied.ok) throw new Error('kasir bisa membuka pengaturan mode komputer');
       // Versi sama di PC Server & PC Kasir → tidak ada peringatan beda versi

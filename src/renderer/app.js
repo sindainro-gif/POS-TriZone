@@ -258,13 +258,14 @@ const ROLE_VIEWS = {
   admin: ['checkout', 'orders', 'transfers', 'returns', 'receiving', 'opname', 'products', 'barcode', 'shift', 'settings'],
   gudang: ['transfers', 'returns', 'receiving', 'opname', 'products', 'barcode', 'orders'], // Pesanan: Gudang hanya melihat
   manukan: ['transfers', 'receiving', 'opname', 'products', 'barcode', 'orders'], // = Gudang tanpa Retur Barang
-  kasir: ['checkout', 'orders', 'shift', 'products'],
+  kasir: ['checkout', 'orders', 'shift', 'products', 'barcode'], // Cetak Barcode: Kasir hanya mencetak
 };
 const ROLE_LABEL = { admin: 'Admin', gudang: 'Gudang', manukan: 'Manukan', kasir: 'Kasir' };
 const role = () => (state.user ? state.user.role : '');
 const canView = (v) => !!state.user && ROLE_VIEWS[role()].includes(v);
 const canEditProducts = () => role() === 'admin'; // ubah / hapus barang: hanya Admin
-const canImportProducts = () => ['admin', 'gudang', 'manukan'].includes(role()); // Gudang: Import & antrian Barcode
+const canImportProducts = () => ['admin', 'gudang', 'manukan'].includes(role()); // Gudang: Import barang
+const canEditLabels = () => ['admin', 'gudang', 'manukan'].includes(role()); // Cetak Barcode: Kasir mencetak saja, tanpa ubah desain label
 const canManualOpname = () => role() === 'admin'; // Gudang: stok opname hanya lewat template Excel
 
 // PC kasir terputus dari PC gudang tetapi data darurat siap → transaksi masuk antrian lokal
@@ -2324,7 +2325,7 @@ views.products = (() => {
         <td><div class="pname">${esc(p.name)}</div><div class="psub">1 ${esc(p.pack_unit)} = ${num(p.pack_ratio)} Biji · min toko ${num(p.min_floor_alert)}</div></td>
         <td>${esc(p.brand)}</td><td>${esc(p.category)}</td><td class="r">${num(p.unit_price)}</td>
         <td class="c">${floorBadge(p)}</td><td class="c">${whBadge(p)}</td><td class="c">${bsBadge(p)}</td><td class="c">${shpBadge(p)}</td>
-        <td>${canImportProducts() ? `<div class="btn-row"><button class="btn sm ghost" data-label="${esc(p.sku)}" title="Tambah ke antrian cetak barcode">Barcode</button>${canEditProducts() ? `<button class="btn sm" data-edit="${esc(p.sku)}">Ubah</button>${locked ? '' : `<button class="btn sm danger" data-del="${esc(p.sku)}">Hapus</button>`}` : ''}</div>` : ''}</td></tr>`).join('')
+        <td>${canView('barcode') ? `<div class="btn-row"><button class="btn sm ghost" data-label="${esc(p.sku)}" title="Tambah ke antrian cetak barcode">Barcode</button>${canEditProducts() ? `<button class="btn sm" data-edit="${esc(p.sku)}">Ubah</button>${locked ? '' : `<button class="btn sm danger" data-del="${esc(p.sku)}">Hapus</button>`}` : ''}</div>` : ''}</td></tr>`).join('')
       : '<tr><td colspan="11" class="empty-row">Tidak ada barang. Tambah barang baru atau import dari Excel.</td></tr>';
     const tot = rows.reduce((a, p) => ({ f: a.f + p.floor_stock, w: a.w + p.warehouse_stock, d: a.d + p.damaged_stock, s: a.s + p.shopee_stock }), { f: 0, w: 0, d: 0, s: 0 });
     $('#pdCount').style.marginTop = '10px';
@@ -2949,7 +2950,8 @@ views.barcode = (() => {
 
   async function show() {
     setSetupOpen(false); // bagian desain & designer tersembunyi setiap layar dibuka
-    const recs = await api('receptions:list', { limit: 50 });
+    $('#lbSetupToggle').classList.toggle('hidden', !canEditLabels()); // Kasir: cetak saja, desain label tidak bisa diubah
+    const recs = await api('labels:receptions', { limit: 50 });
     $('#lbReception').innerHTML = recs.length
       ? recs.map((r) => `<option value="${r.id}">${esc(r.reference_no)} · ${fmtTime(r.received_at)}</option>`).join('')
       : '<option value="">Belum ada dokumen penerimaan</option>';

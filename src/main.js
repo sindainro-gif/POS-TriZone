@@ -1023,9 +1023,10 @@ const ACCESS = {
   // Stok opname manual (form scan) hanya Admin; Gudang hanya lewat template Excel (unduh → isi Fisik → import)
   'opname:list': GUDANG, 'opname:get': GUDANG, 'opname:template': GUDANG, 'opname:importFile': GUDANG, 'opname:import': GUDANG,
   'rcDrafts:list': GUDANG, 'rcDrafts:count': GUDANG, 'rcDrafts:create': GUDANG, 'rcDrafts:process': GUDANG, 'rcDrafts:delete': GUDANG,
-  'labels:designs': GUDANG, 'labels:saveDesign': GUDANG, 'labels:deleteDesign': GUDANG, 'labels:setDefault': GUDANG,
-  'labels:fromReception': GUDANG, 'labels:preview': GUDANG, 'labels:print': GUDANG,
-  'printer:setLabel': GUDANG, // pilih printer label di Cetak Barcode (semua pengguna menu itu, bukan hanya Admin)
+  // Cetak Barcode: semua peran boleh mencetak (Kasir juga); mengubah desain label hanya Admin & Gudang
+  'labels:designs': ALL, 'labels:saveDesign': GUDANG, 'labels:deleteDesign': GUDANG, 'labels:setDefault': GUDANG,
+  'labels:fromReception': ALL, 'labels:receptions': ALL, 'labels:preview': ALL, 'labels:print': ALL,
+  'printer:setLabel': ALL, // pilih printer label di Cetak Barcode (semua pengguna menu itu, bukan hanya Admin)
   'drafts:list': KASIR, 'drafts:save': KASIR, 'drafts:take': KASIR, 'drafts:delete': KASIR,
   'shift:open': KASIR, 'shift:summary': KASIR, 'shift:receipt': KASIR, 'shift:close': KASIR, 'shift:printRecap': KASIR,
   // Pesanan: semua peran boleh melihat (Gudang tahu barang yang perlu dipesan); membuat/mengambil/membatalkan = Kasir & Admin
@@ -1291,6 +1292,8 @@ const handlers = {
     return svc.createReception(a);
   },
   'receptions:list': (a) => svc.listReceptions(a),
+  // Pilihan "dari dokumen penerimaan" di Cetak Barcode (juga untuk Kasir, tanpa membuka menu Penerimaan)
+  'labels:receptions': (a = {}) => svc.listReceptions({ limit: Math.min(Number(a.limit) || 50, 100) }),
   'receptions:get': (a) => svc.getReception(a),
 
   'opname:create': (a) => svc.createOpname(a),
