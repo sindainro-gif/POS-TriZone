@@ -2,6 +2,7 @@
 // Pengaturan milik satu komputer saja (mode jaringan & printer), disimpan di device.json.
 const fs = require('fs');
 const path = require('path');
+const { replaceDurable } = require('./safewrite');
 
 const PRINTER_KEYS = ['printer_name', 'paper_width', 'auto_print', 'label_printer_name', 'receipt_offset', 'receipt_font_scale', 'drawer_auto'];
 const MODES = ['standalone', 'server', 'client'];
@@ -34,10 +35,7 @@ function saveDevice(dir, data) {
   const cur = loadDevice(dir);
   const next = { ...cur, ...data };
   delete next._exists;
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, 'device.json');
-  fs.writeFileSync(file + '.tmp', JSON.stringify(next, null, 2));
-  fs.renameSync(file + '.tmp', file);
+  replaceDurable(path.join(dir, 'device.json'), JSON.stringify(next, null, 2)); // tahan mati listrik
   return loadDevice(dir);
 }
 

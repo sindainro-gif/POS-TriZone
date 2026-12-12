@@ -1,9 +1,11 @@
 'use strict';
 // Pembungkus SQLite lokal berbasis sql.js (WebAssembly) — tanpa kompilasi native.
-// Seluruh database disimpan ke satu file dan ditulis ulang secara atomik setelah setiap transaksi.
+// Seluruh database disimpan ke satu file dan ditulis ulang secara atomik setelah setiap transaksi
+// (file sementara + fsync + rename: tahan mati listrik, lihat safewrite.js).
 const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
+const { writeDurable, replaceDurable, copyDurable, renameRetry } = require('./safewrite');
 
 const SCHEMA = `
 -- ========================================================
@@ -421,7 +423,10 @@ class Database {
   // Bawaan: skema POS. Skema lain bisa memakai pembungkus yang sama ({ schema, migrate }).
   static async open(file, { schema = SCHEMA, migrate: migrateFn = migrate } = {}) {
     const SQL = await loadSql();
-    const db = file && fs.existsSync(file) ? new SQL.Database(fs.readFileSync(file)) : new SQL.Database();
+    const buf = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
+    // File ada tapi kosong / terpotong (mis. listrik padam): jangan dibuka sebagai database baru yang kosong
+    if (buf && !looksComplete(buf)) throw new Error('file is not a database (file kosong atau terpotong)');
+    const db = buf ? new SQL.Database(buf) : new SQL.Database();
     const inst = new Database(db, file);
     inst.db.exec(schema);
     if (migrateFn) migrateFn(inst.db);
@@ -452,6 +457,8 @@ class Database {
     this.db = db;
     this.file = file;
     this.inTx = false;
+    this.version = 0; // bertambah setiap kali disimpan (untuk cadangan berkala: hanya bila ada perubahan)
+    this.recentVersion = 0;
   }
 
   // Ganti seluruh isi database dengan file cadangan; database lama disimpan dulu ke backupDir
@@ -462,7 +469,7 @@ class Database {
       fs.mkdirSync(backupDir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
       saved = path.join(backupDir, `${prefix}-${stamp}.db`);
-      fs.writeFileSync(saved, Buffer.from(this.db.export()));
+      writeDurable(saved, Buffer.from(this.db.export()));
     }
     const SQL = await loadSql();
     const next = new SQL.Database(buffer);
@@ -529,9 +536,8 @@ class Database {
     const data = this.db.export();
     // export() membuka ulang database sehingga PRAGMA kembali default
     this.db.exec('PRAGMA foreign_keys = ON');
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, Buffer.from(data));
-    fs.renameSync(tmp, this.file);
+    replaceDurable(this.file, Buffer.from(data));
+    this.version += 1;
   }
 
   // Salinan harian database, disimpan maksimal `keep` file terakhir.
@@ -541,11 +547,90 @@ class Database {
     const d = new Date();
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const target = path.join(dir, `${prefix}-${stamp}.db`);
-    if (!fs.existsSync(target)) fs.copyFileSync(this.file, target);
+    if (!fs.existsSync(target)) copyDurable(this.file, target);
     const re = new RegExp(`^${prefix}-\\d{4}-\\d{2}-\\d{2}\\.db$`);
     const files = fs.readdirSync(dir).filter((f) => re.test(f)).sort();
     while (files.length > keep) fs.unlinkSync(path.join(dir, files.shift()));
   }
+
+  // Cadangan berkala (mis. tiap 15 menit & setiap tutup shift): pos-terbaru-YYYYMMDD-HHMMSS.db, hanya bila ada
+  // perubahan sejak cadangan terakhir; disimpan `keep` file terakhir. Bila database rusak, data yang hilang
+  // paling banyak sejak cadangan ini (bukan sejak aplikasi dibuka pagi hari).
+  backupRecent(dir, { keep = 8, prefix = RECENT_PREFIX, force = false } = {}) {
+    if (!this.file || !fs.existsSync(this.file)) return null;
+    if (!force && this.version === this.recentVersion) return null;
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, `${prefix}-${stampOf(new Date())}.db`);
+    copyDurable(this.file, target);
+    this.recentVersion = this.version;
+    const re = new RegExp(`^${prefix}-\\d{8}-\\d{6}\\.db$`);
+    const files = fs.readdirSync(dir).filter((f) => re.test(f)).sort();
+    while (files.length > keep) fs.unlinkSync(path.join(dir, files.shift()));
+    return target;
+  }
+
+  // Database yang tidak bisa dibuka (rusak, mis. listrik padam saat menyimpan di versi lama): cari cadangan
+  // terbaru yang utuh. Urut dari yang paling baru (waktu file); cadangan sebelum-pulih / sebelum-reset tidak ikut.
+  static async recoveryCandidates(backupDir, { max = 3 } = {}) {
+    if (!backupDir || !fs.existsSync(backupDir)) return [];
+    const re = new RegExp(`^(${RECENT_PREFIX}-\\d{8}-\\d{6}|pos-\\d{4}-\\d{2}-\\d{2})\\.db$`);
+    const files = fs.readdirSync(backupDir).filter((f) => re.test(f))
+      .map((name) => ({ name, file: path.join(backupDir, name), time: fs.statSync(path.join(backupDir, name)).mtime }))
+      .sort((a, b) => b.time - a.time || (a.name < b.name ? 1 : -1));
+    const out = [];
+    for (const f of files) {
+      if (await Database.isHealthy(fs.readFileSync(f.file))) out.push(f);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
+  // File database utuh: kepala SQLite benar, ukuran sesuai, lolos quick_check, dan berisi tabel POS
+  static async isHealthy(buffer) {
+    if (!looksComplete(buffer)) return false;
+    const SQL = await loadSql();
+    let db;
+    try {
+      db = new SQL.Database(buffer);
+      if (db.exec('PRAGMA quick_check')[0].values[0][0] !== 'ok') return false;
+      const tables = (db.exec("SELECT name FROM sqlite_master WHERE type = 'table'")[0]?.values || []).map((r) => r[0]);
+      return REQUIRED_TABLES.every((t) => tables.includes(t));
+    } catch (_) {
+      return false;
+    } finally {
+      if (db) db.close();
+    }
+  }
+
+  // Pulihkan: file rusak TIDAK dihapus, diganti nama menjadi pos-rusak-YYYYMMDD-HHMMSS.db di folder yang sama,
+  // lalu cadangan disalin menjadi database baru.
+  static restoreFrom(file, backupFile) {
+    let broken = null;
+    if (fs.existsSync(file)) {
+      broken = path.join(path.dirname(file), `pos-rusak-${stampOf(new Date())}.db`);
+      renameRetry(file, broken);
+    }
+    copyDurable(backupFile, file);
+    return { broken };
+  }
 }
 
-module.exports = { Database };
+const RECENT_PREFIX = 'pos-terbaru';
+const pad = (n) => String(n).padStart(2, '0');
+const stampOf = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+
+// Kepala file SQLite ada dan ukuran file = jumlah halaman × ukuran halaman (file tidak terpotong / kosong)
+function looksComplete(buf) {
+  if (!buf || buf.length < 100 || buf.toString('latin1', 0, 16) !== 'SQLite format 3\u0000') return false;
+  const raw = buf.readUInt16BE(16);
+  const pageSize = raw === 1 ? 65536 : raw;
+  const pages = buf.readUInt32BE(28);
+  // Ukuran di kepala hanya berlaku bila "version-valid-for" (offset 92) = penghitung perubahan (offset 24)
+  const sizeValid = pages > 0 && buf.readUInt32BE(92) === buf.readUInt32BE(24);
+  return pageSize >= 512 && buf.length % pageSize === 0 && (!sizeValid || pages * pageSize === buf.length);
+}
+
+// Pesan galat database yang berarti file-nya rusak (bukan galat lain)
+const isCorruptError = (err) => /not a database|malformed|corrupt|file is encrypted/i.test(String((err && err.message) || ''));
+
+module.exports = { Database, isCorruptError };

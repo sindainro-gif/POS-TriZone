@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { replaceDurable } = require('./safewrite');
 const { localNow } = require('./services');
 const { matchLogin } = require('./auth');
 const { rankProducts } = require('./search');
@@ -22,12 +23,8 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return null; }
 }
 
-// Tulis atomik: file lama tetap utuh bila listrik mati saat menyimpan
-function writeJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file + '.tmp', JSON.stringify(data));
-  fs.renameSync(file + '.tmp', file);
-}
+// Tulis atomik + fsync: file lama tetap utuh bila listrik mati saat menyimpan
+const writeJson = (file, data) => replaceDurable(file, JSON.stringify(data));
 
 function toQty(v) {
   const n = Number(v);

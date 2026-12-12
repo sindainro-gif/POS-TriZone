@@ -49,6 +49,7 @@ dalam **bahasa Indonesia** yang sederhana.
 - Variabel uji: `POS_DATA_DIR`, `POS_PRINT_TO_PDF` (nota / laci ke file), `POS_SAVE_DIR` (simpan tanpa dialog),
   `POS_OPEN_FILE` (buka file tanpa dialog), `POS_NO_SHELL_OPEN`, `POS_FIND_SUBNETS` (awalan jaringan yang dipindai
   saat PC Kasir mencari PC Server, mis. `127.0.0` di uji LAN), `POS_NO_AUTO_FIND=1` (matikan pencarian otomatis).
+  `POS_AUTO_RECOVER=1` (database rusak saat dibuka: langsung pulih dari cadangan terbaru tanpa dialog).
 
 ## Aturan isi
 - Layar pegawai **tidak menyebut "mother base"**; pakai kata "kantor".

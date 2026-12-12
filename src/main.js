@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const XLSX = require('xlsx');
-const { Database } = require('./db');
+const { Database, isCorruptError } = require('./db');
 const { createServices, TEMPLATE_HEADERS, TEMPLATE_SAMPLE, RECEPTION_TEMPLATE_HEADERS, RECEPTION_TEMPLATE_SAMPLE, OPNAME_TEMPLATE_HEADERS, localNow } = require('./services');
 const reports = require('./reports');
 const { buildReceiptLines, buildReceiptRows, buildShiftRows, buildOrderRows, receiptFragment, receiptPage, FONT_SCALES } = require('./receipt');
@@ -29,6 +29,8 @@ if (process.env.POS_DATA_DIR) app.setPath('userData', process.env.POS_DATA_DIR);
 else if (DEMO) app.setPath('userData', path.join(app.getPath('appData'), 'POS Tri-Zone DEMO'));
 const DATA_DIR = app.getPath('userData');
 const DB_FILE = path.join(DATA_DIR, 'pos.db');
+const BACKUP_DIR = path.join(DATA_DIR, 'backup');
+const RECENT_BACKUP_MS = 15 * 60 * 1000; // cadangan berkala pos-terbaru-… (hanya bila ada perubahan)
 
 let db; // hanya di mode mandiri/server
 let localSvc; // layanan dengan database lokal
@@ -347,6 +349,7 @@ async function closeShiftLocal({ notes } = {}) {
     closingShift = false;
   }
   pruneReportsNow();
+  backupRecentNow(); // cadangan setelah tutup shift
 
   // Kirim ke mother base SEKARANG dan tunggu jawabannya (bukan hanya dijadwalkan). Gagal = shift tetap tertutup,
   // datanya aman di antrean dan dicoba lagi otomatis tiap 30 menit (atau Kirim Sekarang di Pengaturan).
@@ -829,7 +832,7 @@ async function restoreDatabase() {
     cancelId: 0,
   });
   if (ok.response !== 1) return null;
-  const res = await db.replaceWith(buffer, path.join(DATA_DIR, 'backup'));
+  const res = await db.replaceWith(buffer, BACKUP_DIR);
   localSvc = createServices(db, secrets);
   svc = localSvc;
   session = null; // akun di data cadangan bisa berbeda → login ulang
@@ -864,7 +867,7 @@ async function resetProgram({ confirm, pin } = {}) {
     throw userError(`Masih ada data yang belum terkirim ke kantor (${st.pending_shifts} shift, ${docs} dokumen). Tekan Kirim Sekarang di kartu Mother Base, lalu coba lagi.`);
   }
   const fresh = await Database.open(null);
-  const res = await db.replaceWith(fresh.exportBuffer(), path.join(DATA_DIR, 'backup'), { prefix: 'sebelum-reset' });
+  const res = await db.replaceWith(fresh.exportBuffer(), BACKUP_DIR, { prefix: 'sebelum-reset' });
   localSvc = createServices(db, secrets);
   svc = localSvc;
   // Data toko lain di komputer ini: draft penjualan & file laporan tutup shift
@@ -1363,9 +1366,52 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+// Cadangan berkala: bila database rusak (mis. listrik padam), data yang hilang paling banyak sejak cadangan ini
+function backupRecentNow(opts) {
+  if (!db) return;
+  try { db.backupRecent(BACKUP_DIR, opts); } catch (err) { console.error('[cadangan]', err.message); }
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const fmtFileTime = (d) => `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()} ${pad2(d.getHours())}.${pad2(d.getMinutes())}`;
+
+// Database tidak bisa dibuka karena rusak (mis. listrik padam saat menyimpan di versi lama): tawarkan pulih dari
+// cadangan terbaru yang utuh. File rusak tidak dihapus (pos-rusak-….db). Hasil: true = dipulihkan & terbuka,
+// 'closed' = pengguna memilih menutup aplikasi, false = tidak ada yang bisa dilakukan (tampilkan galat biasa).
+// POS_AUTO_RECOVER=1 (uji): langsung pulihkan tanpa dialog.
+async function offerDbRecovery(err) {
+  if (isClient() || !isCorruptError(err) || !fs.existsSync(DB_FILE)) return false;
+  const [c] = await Database.recoveryCandidates(BACKUP_DIR, { max: 1 });
+  if (!c) return false;
+  const when = fmtFileTime(c.time);
+  const auto = process.env.POS_AUTO_RECOVER === '1';
+  const pick = auto ? 0 : dialog.showMessageBoxSync({
+    type: 'warning',
+    title: 'Database rusak',
+    message: 'Data toko di komputer ini rusak dan tidak bisa dibuka.',
+    detail: 'Biasanya karena komputer mati mendadak (listrik padam) saat aplikasi sedang menyimpan.\n\n'
+      + `Cadangan terbaru yang utuh: ${when} (${c.name}).\n`
+      + 'Transaksi setelah waktu itu tidak ikut kembali: cek dan input ulang bila perlu. Jangan tutup shift sebelum dicek.\n\n'
+      + 'File yang rusak tidak dihapus: disimpan sebagai pos-rusak-….db di folder data.',
+    buttons: ['Pulihkan dari Cadangan', 'Tutup Aplikasi'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (pick !== 0) return 'closed';
+  const { broken } = Database.restoreFrom(DB_FILE, c.file);
+  console.error(`[pulihkan] database rusak disimpan sebagai ${broken}; dipulihkan dari ${c.name}`);
+  await startup();
+  if (!auto) {
+    dialog.showMessageBoxSync({ type: 'info', title: 'Database dipulihkan', message: `Data dipulihkan dari cadangan ${when}.`,
+      detail: 'Periksa transaksi, stok, dan shift setelah waktu itu.', buttons: ['OK'], noLink: true });
+  }
+  return true;
+}
+
 async function openLocalDatabase() {
   db = await Database.open(DB_FILE);
-  db.backup(path.join(DATA_DIR, 'backup'));
+  db.backup(BACKUP_DIR);
   localSvc = createServices(db, secrets);
   svc = localSvc;
   if (DEMO && localSvc.needsSetup()) seedDemo(localSvc);
@@ -1395,6 +1441,7 @@ async function startup() {
   }
   await openLocalDatabase();
   clearOpenDir();
+  setInterval(backupRecentNow, RECENT_BACKUP_MS);
   // Laporan tutup shift disimpan 7 hari terakhir; yang lebih lama dihapus (saat start, tiap jam, dan setiap tutup shift)
   pruneReportsNow();
   // Laporan dari versi sebelumnya (belum terenkripsi) ikut diamankan
@@ -1457,9 +1504,12 @@ if (!app.requestSingleInstanceLock()) {
     try {
       await startup();
     } catch (err) {
-      dialog.showErrorBox('Database gagal dibuka', `${DB_FILE}\n\n${err.message}`);
-      app.quit();
-      return;
+      const recovered = await offerDbRecovery(err).catch((e) => { console.error('[pulihkan]', e); return false; });
+      if (recovered !== true) {
+        if (recovered !== 'closed') dialog.showErrorBox('Database gagal dibuka', `${DB_FILE}\n\n${err.message}`);
+        app.quit();
+        return;
+      }
     }
     Menu.setApplicationMenu(null);
     createWindow();
@@ -1467,6 +1517,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    backupRecentNow(); // cadangan saat aplikasi ditutup
     if (drawerWorker) drawerWorker.stop();
     if (server) server.close();
     clearOpenDir();

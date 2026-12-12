@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { replaceDurable } = require('./safewrite');
 const { localNow } = require('./services');
 
 const FILE = 'drafts.json';
@@ -21,11 +22,7 @@ function createDraftStore(dir, { now = localNow } = {}) {
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { data = null; }
   if (!data || !Array.isArray(data.drafts)) data = { seq: 0, drafts: [] };
 
-  const save = () => {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file + '.tmp', JSON.stringify(data));
-    fs.renameSync(file + '.tmp', file);
-  };
+  const save = () => replaceDurable(file, JSON.stringify(data)); // tahan mati listrik
 
   const list = () => [...data.drafts].reverse(); // terbaru di atas
 

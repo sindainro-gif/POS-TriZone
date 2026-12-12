@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { replaceDurable } = require('./safewrite');
 const crypto = require('crypto');
 
 const MAGIC = Buffer.from('POSTZ-LAP1');
@@ -45,8 +46,7 @@ function loadOrCreateKey(file, { encrypt: seal = (s) => s, decrypt: unseal = (s)
     fs.renameSync(file, `${file}.lama-${Date.now()}`);
   }
   const key = crypto.randomBytes(32);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, seal(key.toString('hex')));
+  replaceDurable(file, seal(key.toString('hex'))); // tahan mati listrik (kunci hilang = laporan tak terbaca)
   return key;
 }
 
