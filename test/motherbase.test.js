@@ -150,6 +150,8 @@ function fakeMotherbase() {
     assert.deepStrictEqual([c.p.protokol, c.p.kode_toko, c.p.kunci], [1, 'TRP', 'kunci-rahasia']);
     assert.strictEqual(c.p.dokumen.receptions[0].reference_no, 'DO.UJI.0001');
     assert.strictEqual(c.p.dokumen.receptions[0].items[0].qty, 12); // 2 Coly × 6
+    // Waktu dicatat ikut dikirim: stok kantor memakai waktu ini, Tanggal Terima Barang hanya patokan kantor
+    assert.match(c.p.dokumen.receptions[0].entered_at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
     assert.strictEqual(c.p.dokumen.transfers[0].lines[0].qty, 6);
     assert.strictEqual(c.p.snapshot.inventory.length, 2);
     assert.strictEqual(c.p.snapshot.current_shift, null);
@@ -161,6 +163,22 @@ function fakeMotherbase() {
     fm.calls.length = 0;
     assert.strictEqual((await mb.kirim()).kiriman, 0);
     assert.strictEqual(fm.calls.length, 0);
+  });
+
+  await t('toko lama (sebelum waktu dicatat dikirim): semua penerimaan dikirim ulang sekali, lalu kembali normal', async () => {
+    db.run("DELETE FROM settings WHERE key = 'mb_kirim_ulang_terima_dicatat'");
+    db.run("UPDATE stock_receptions SET received_at = '2026-09-12 10:00:00' WHERE reference_no = 'DO.UJI.0001'");
+    fm.calls.length = 0;
+    const r = await mb.kirim();
+    assert.strictEqual(r.penerimaan, 1);
+    const rc = fm.calls[0].p.dokumen.receptions[0];
+    assert.strictEqual(rc.reference_no, 'DO.UJI.0001');
+    assert.strictEqual(rc.received_at, '2026-09-12 10:00:00');
+    assert.ok(rc.entered_at > rc.received_at, 'waktu dicatat terpisah dari tanggal terima');
+    assert.deepStrictEqual(svc.mbStatus().pending_docs.receptions, 0);
+    fm.calls.length = 0;
+    await mb.kirim();
+    assert.ok(!fm.calls.length || !fm.calls[0].p.dokumen, 'tidak dikirim ulang lagi');
   });
 
   await t('stok berubah → hanya keadaan terkini yang dikirim; force mengirim walau tidak berubah', async () => {

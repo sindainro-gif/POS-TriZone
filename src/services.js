@@ -1882,6 +1882,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     opnames: { table: 'stock_opname_docs', cursor: 'mb_cursor_opnames' },
   };
   const MB_LIMITS = { shifts: 10, receptions: 100, transfers: 200, opnames: 50 };
+  const MB_KIRIM_ULANG_TERIMA = 'mb_kirim_ulang_terima_dicatat';
   const MB_STATE_KEYS = ['last_attempt_at', 'last_ok_at', 'last_error', 'last_result', 'master_at', 'master_server_at', 'master_error', 'master_result'];
 
   function masterLocked() {
@@ -2067,7 +2068,10 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     const max = db.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${d.table}`).m;
     if (cur > max) cur = 0;
     if (kind === 'receptions') {
-      const docs = db.all('SELECT id, reference_no, supplier_name, notes, received_at, total_items_count FROM stock_receptions WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
+      // Sekali kirim ulang semua penerimaan supaya kantor mendapat waktu dicatat (entered_at): stok kantor memakai waktu
+      // ini, Tanggal Terima Barang hanya patokan kantor. Penanda diset di mbAck setelah kantor menerima.
+      if (getSetting(MB_KIRIM_ULANG_TERIMA) !== '1') cur = 0;
+      const docs = db.all('SELECT id, reference_no, supplier_name, notes, received_at, entered_at, total_items_count FROM stock_receptions WHERE id > ? ORDER BY id LIMIT ?', [cur, limit]);
       const items = docs.length ? groupBy(db.all(
         `SELECT reception_id, sku, quantity_received AS qty, pack_type, destination FROM stock_reception_items
          WHERE reception_id BETWEEN ? AND ? ORDER BY id`, [docs[0].id, docs[docs.length - 1].id],
@@ -2131,6 +2135,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
       }
       if (reply.ok) {
         for (const [kind, last] of Object.entries(ack.cursors || {})) if (MB_DOCS[kind]) setSetting(MB_DOCS[kind].cursor, String(last));
+        if (ack.cursors && ack.cursors.receptions !== undefined) setSetting(MB_KIRIM_ULANG_TERIMA, '1');
         if (ack.snapshot_hash) setSetting('mb_snapshot_hash', ack.snapshot_hash);
       }
     });
