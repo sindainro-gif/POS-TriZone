@@ -170,5 +170,27 @@
     return { zona, stokPer, toko: toko.size === 1 ? [...toko][0] : null, masalah, jumlahBaris };
   }
 
-  return { ZONA, HEADER, barisTemplate, workbook, bacaFile, teksWib, bacaTanggal, bulat, teksColy };
+  // Stok di file yang sudah lama: Tanggal_Stok >= jamBatas jam sebelum `sekarang` DAN stok barangnya di kiriman terbaru
+  // toko sudah berbeda dari patokan (terjual / mutasi / penerimaan). Toko menghitung stok sekarang + (fisik − patokan),
+  // jadi fisik harus dihitung PADA Tanggal_Stok; bila dihitung belakangan, perubahan sesudahnya terhitung dua kali
+  // (kasus opname KRP Des 2026: file stok 27 Nov dipakai untuk hitungan Desember).
+  // dok: [{ zona, stok_per: 'YYYY-MM-DD HH:MM:SS' (WIB), baris: [{ sku, patokan }] }]; terbaru: Map(sku → { display, gudang, bs, shopee }).
+  // Hasil: [{ zona, label, stok_per, jam, bergerak }] untuk zona yang lama (kosong = aman).
+  function stokLama(dok, terbaru, sekarang = new Date(), jamBatas = 6) {
+    const nowWib = new Date(new Date(sekarang).getTime() + 7 * 3600e3); // jam WIB ditulis sebagai UTC, sama dengan Tanggal_Stok
+    const out = [];
+    for (const d of dok || []) {
+      const z = ZONA.find((x) => x.id === d.zona);
+      if (!z || !d.stok_per) continue;
+      const jam = (nowWib - new Date(`${String(d.stok_per).replace(' ', 'T')}Z`)) / 36e5;
+      const bergerak = (d.baris || []).filter((b) => {
+        const p = terbaru && terbaru.get(b.sku);
+        return p && Number(p[z.stok] || 0) !== Number(b.patokan);
+      }).length;
+      if (jam >= jamBatas && bergerak > 0) out.push({ zona: d.zona, label: z.label, stok_per: d.stok_per, jam: Math.round(jam * 10) / 10, bergerak });
+    }
+    return out;
+  }
+
+  return { ZONA, HEADER, barisTemplate, workbook, bacaFile, teksWib, bacaTanggal, bulat, teksColy, stokLama };
 }));

@@ -28,6 +28,9 @@ const DEMO = process.argv.includes('--demo') || process.env.POS_DEMO === '1';
 if (process.env.POS_DATA_DIR) app.setPath('userData', process.env.POS_DATA_DIR);
 else if (DEMO) app.setPath('userData', path.join(app.getPath('appData'), 'POS Tri-Zone DEMO'));
 const DATA_DIR = app.getPath('userData');
+// Kotak tanggal (mis. Tanggal Terima) memakai format Indonesia hh/bb/tttt di semua komputer. Tanpa ini, Windows
+// berpengaturan Inggris (AS) memakai bb/hh/tttt: 09/12 terbaca 12 September.
+app.commandLine.appendSwitch('lang', 'id-ID');
 const DB_FILE = path.join(DATA_DIR, 'pos.db');
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
 const RECENT_BACKUP_MS = 15 * 60 * 1000; // cadangan berkala pos-terbaru-… (hanya bila ada perubahan)

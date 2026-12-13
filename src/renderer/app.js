@@ -1892,6 +1892,17 @@ views.receiving = (() => {
   });
   enterTo('#rcRef', () => $('#rcDate').focus());
   enterTo('#rcDate', () => $('#rcNotes').focus());
+  // Tanggal terima ditulis lengkap (hari, tanggal, bulan) supaya tanggal & bulan tidak tertukar
+  const daysBack = (ymdStr) => Math.round((new Date(`${ymd()}T00:00:00Z`) - new Date(`${ymdStr}T00:00:00Z`)) / 864e5);
+  const longDate = (ymdStr) => new Date(`${ymdStr}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  function showRcDate() {
+    const v = $('#rcDate').value;
+    const n = v ? daysBack(v) : null;
+    $('#rcDateText').textContent = v ? `${longDate(v)}${n === 0 ? ' (hari ini)' : n === 1 ? ' (kemarin)' : n > 0 ? ` (${num(n)} hari lalu)` : ''}` : '';
+    $('#rcDateText').classList.toggle('diff-neg', n !== null && n > 7);
+  }
+  $('#rcDate').addEventListener('input', showRcDate);
+  $('#rcDate').addEventListener('change', showRcDate);
   enterTo('#rcNotes', () => $('#rcPicker').focus());
   enterTo('#rcQty', () => $('#rcUnit').focus());
   enterTo('#rcUnit', () => $('#rcDest').focus());
@@ -1924,6 +1935,7 @@ views.receiving = (() => {
   function reset() {
     items.length = 0;
     ['#rcRef', '#rcDate', '#rcNotes', '#rcPicker'].forEach((s) => { $(s).value = ''; });
+    $('#rcDateText').textContent = '';
     picked = null;
     $('#rcPicked').textContent = '';
     render();
@@ -1939,6 +1951,9 @@ views.receiving = (() => {
     if (!rcDate) { sound('err'); toast('Tanggal terima barang wajib diisi.', 'err'); $('#rcDate').focus(); return; }
     if (rcDate > ymd()) { sound('err'); toast('Tanggal terima tidak boleh setelah hari ini.', 'err'); $('#rcDate').focus(); return; }
     if (!items.length) { toast('Tambahkan minimal satu barang.', 'err'); return; }
+    if (daysBack(rcDate) > 7 && !(await confirmDialog('Periksa Tanggal Terima',
+      `Tanggal terima <b>${esc(longDate(rcDate))}</b>, sudah <b>${num(daysBack(rcDate))} hari</b> yang lalu. Tanggal dan bulannya sudah benar?`,
+      { okLabel: 'Ya, Tanggal Benar' }))) { $('#rcDate').focus(); return; }
     const total = items.reduce((s, i) => s + pieces(i), 0);
     const ok = await confirmDialog('Simpan Penerimaan', `Simpan penerimaan <b>${esc($('#rcRef').value)}</b> berisi ${items.length} baris (${num(total)} Biji)? Stok akan langsung bertambah.`, { okLabel: 'Simpan' });
     if (!ok) return;
@@ -2199,6 +2214,20 @@ views.opname = (() => {
     } catch (e) { toast(e.message, 'err', 6000); }
   });
 
+  // Stok di file sudah lama & barangnya sudah bergerak: fisik harus dihitung PADA Tanggal_Stok, bila tidak perubahan
+  // sesudahnya terhitung dua kali. Simpan perlu centang konfirmasi (lihat importOpname di services.js).
+  const ageText = (h) => (h >= 48 ? `${num(Math.floor(h / 24))} hari` : `${num(Math.round(h))} jam`);
+  function staleNote(plan) {
+    const zs = plan.zones.filter((z) => z.stale);
+    return `<div class="alert danger" style="margin-top:12px"><b>Stok di file sudah lama.</b>
+        ${zs.map((z) => `${esc(state.meta.zones[z.zone] || z.zone)}: stok di file per <b>${fmtTime(z.count_at)}</b> (${ageText(z.age_hours)} lalu),
+          <b>${num(z.moved)} barang</b> sudah berubah stoknya sejak itu.`).join('<br>')}
+        <br>Selisih dihitung terhadap stok di file. Fisik <b>harus dihitung pada waktu itu</b> (mis. setelah tutup toko / sebelum buka).
+        Bila fisik dihitung belakangan, penjualan, mutasi, dan penerimaan sejak itu <b>terhitung dua kali</b>:
+        batalkan, <b>unduh template baru</b>, lalu isi kolom Fisik lagi.
+        <label class="check" style="margin-top:8px"><input type="checkbox" id="opStaleOk"> Fisik memang dihitung pada waktu stok di file tersebut</label></div>`;
+  }
+
   // Import hasil hitung 4 zona: ringkasan selisih per zona → Simpan = satu dokumen OP per zona. List form tidak tersentuh.
   $('#opImport').addEventListener('click', async () => {
     let f;
@@ -2219,16 +2248,18 @@ views.opname = (() => {
         </tbody></table></div><p class="muted small">${plan.dated
           ? 'Selisih = Fisik − stok di file (per Tanggal_Stok). Selisih itu saja yang ditambahkan ke stok sekarang, jadi penjualan, mutasi, dan penerimaan setelah tanggal tersebut tetap terhitung.'
           : 'File tanpa kolom Tanggal_Stok: selisih dibandingkan dengan stok sekarang, dan stok tiap zona di-set ke angka Fisik.'} Barang dengan kolom Fisik kosong tidak diubah.</p>` : ''}
+        ${plan.stale ? staleNote(plan) : ''}
         ${errorList(plan.errors)}`,
       actions: [
         { label: n ? 'Batal' : 'Tutup', kind: 'ghost' },
         ...(n ? [{
           label: `Simpan ${num(n)} Opname`,
           kind: 'primary',
-          onClick: async ({ close, btn }) => {
+          onClick: async ({ close, btn, el }) => {
+            if (plan.stale && !$('#opStaleOk', el).checked) { sound('err'); toast('Centang dulu konfirmasi waktu hitung fisik, atau unduh template baru.', 'err', 6000); return; }
             btn.disabled = true;
             try {
-              const r = await api('opname:import', { rows: f.rows, notes: `Import ${f.file}` });
+              const r = await api('opname:import', { rows: f.rows, notes: `Import ${f.file}`, confirm_old: !!plan.stale });
               close();
               loadHistory();
               refreshOutBadge();

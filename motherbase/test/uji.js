@@ -220,6 +220,23 @@ function fileAccurate() {
   assert.deepStrictEqual(['1.234.567', '1.234,50', '(5.000)', 'Rp 2.500', '12'].map(FK.keAngka), [1234567, 1234.5, -5000, 2500, 12]);
   ok('faktur Accurate: baca Rincian Faktur Penjualan (blok per faktur, kepala halaman berulang, jatuh tempo, biaya tambahan, PPN) dan Rincian Faktur Pembelian (tabel datar), angka tidak cocok dilaporkan, usulan bagi terlama dulu, umur hutang');
 
+  // ---------------------------------------------------------------- 1e. Opname kantor: stok di file sudah lama
+  {
+    const OKT = require('../web/lib/opname-kantor');
+    const dok = [
+      { zona: 'floor', stok_per: '2026-11-27 09:50:00', baris: [{ sku: 'A', patokan: 10 }, { sku: 'B', patokan: 5 }, { sku: 'C', patokan: 0 }] },
+      { zona: 'warehouse', stok_per: '2026-11-27 09:50:00', baris: [{ sku: 'A', patokan: 24 }] },
+      { zona: 'damaged', stok_per: '2026-12-10 20:00:00', baris: [{ sku: 'B', patokan: 1 }] },
+    ];
+    const terbaru = new Map([['A', { display: 4, gudang: 24, bs: 0 }], ['B', { display: 5, gudang: 0, bs: 3 }]]);
+    const now = new Date('2026-12-10T15:20:00Z'); // 10 Des 22.20 WIB
+    // Display: 13 hari & 1 barang bergerak → lama; Gudang: tidak bergerak → aman; BS: baru 2 jam 20 menit → aman
+    assert.deepStrictEqual(OKT.stokLama(dok, terbaru, now), [{ zona: 'floor', label: 'Display Toko', stok_per: '2026-11-27 09:50:00', jam: 324.5, bergerak: 1 }]);
+    assert.deepStrictEqual(OKT.stokLama(dok, terbaru, new Date('2026-12-11T05:00:00Z')).map((z) => [z.zona, z.bergerak]), [['floor', 1], ['damaged', 1]]);
+    assert.deepStrictEqual(OKT.stokLama([], terbaru, now), []);
+    ok('opname kantor: stok di file lama & barang sudah bergerak dikenali (fisik harus dihitung pada Tanggal_Stok)');
+  }
+
   const PSQL = process.env.MB_PSQL;
   if (!PSQL) { console.log(`\n${lulus} uji lulus (database dilewati; isi MB_PSQL untuk uji lengkap)`); return; }
 

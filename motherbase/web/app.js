@@ -931,11 +931,11 @@ async function hStok(el) {
       const box = $('#okPratinjau', isi);
       try {
         if (!data) await muatStok();
-        pratinjau(MbOpnameKantor.bacaFile(await file.arrayBuffer()), file.name);
+        await pratinjau(MbOpnameKantor.bacaFile(await file.arrayBuffer()), file.name);
       } catch (err) { box.innerHTML = `<div class="alert bad" style="margin-top:12px">${esc(pesanError(err))}</div>`; }
     });
 
-    function pratinjau(h, namaFile) {
+    async function pratinjau(h, namaFile) {
       const box = $('#okPratinjau', isi);
       const masalah = [...h.masalah];
       if (h.toko && h.toko !== data.kode) masalah.unshift(`File ini template toko ${h.toko}, bukan ${data.kode}. Pilih toko ${h.toko} atau unduh template ${data.kode}.`);
@@ -953,6 +953,14 @@ async function hStok(el) {
       }
       if (!dok.length && !masalah.length) masalah.push('Tidak ada kolom Fisik yang diisi.');
       const beda = dok.flatMap((d) => d.baris.filter((b) => b.selisih !== 0).map((b) => ({ ...b, label: d.label })));
+      // Stok di file sudah lama & barangnya sudah bergerak sejak itu → fisik harus dihitung pada Tanggal_Stok (lihat stokLama)
+      let terbaru = data.produk;
+      if (f.waktu && dok.length) {
+        const r = await rpc('stok_toko_per', { p_kode_toko: data.kode, p_waktu: null });
+        terbaru = new Map((r.baris || []).map((p) => [p.sku, p]));
+      }
+      const lama = MbOpnameKantor.stokLama(dok, terbaru);
+      const umur = (j) => (j >= 48 ? `${num(Math.floor(j / 24))} hari` : `${num(Math.round(j))} jam`);
       box.innerHTML = `<div style="margin-top:14px"><h3 style="margin:0 0 6px">Hasil hitung: ${esc(namaFile)}</h3>
         ${masalah.length ? `<div class="alert bad" style="margin-bottom:10px"><b>${num(masalah.length)} masalah</b> harus diperbaiki di file lalu upload ulang:<ul style="margin:6px 0 0;padding-left:18px">${masalah.slice(0, 50).map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
         ${dok.length ? tabel([{ k: 'label', judul: 'Zona' }, { k: 'stok_per', judul: 'Stok di file per', fmt: (v) => esc(String(v).slice(0, 16)) },
@@ -968,11 +976,17 @@ async function hStok(el) {
           { k: 'selisih', judul: 'Selisih', num: true, fmt: (v) => `<span class="pill ${v < 0 ? 'bad' : 'warn'}">${v > 0 ? '+' : ''}${num(v)}</span>` },
           { k: 'isi', judul: 'Selisih (Coly)', fmt: (v, r) => esc(MbOpnameKantor.teksColy(r.selisih, v) || '-') },
           { k: 'nilai', judul: 'Nilai', num: true, fmt: rp }], beda.slice(0, 500))}` : dok.length ? '<div class="muted small" style="margin-top:8px">Semua barang yang dihitung sama dengan stok di file.</div>' : ''}
+        ${lama.length && !masalah.length ? `<div class="alert bad" style="margin-top:12px"><b>Stok di file sudah lama.</b>
+          ${lama.map((z) => `${esc(z.label)}: stok di file per <b>${esc(String(z.stok_per).slice(0, 16))}</b> (${umur(z.jam)} lalu), <b>${num(z.bergerak)} barang</b> sudah berubah stoknya di toko sejak itu.`).join('<br>')}
+          <br>Toko menghitung <i>stok sekarang + (fisik − stok di file)</i>. Fisik <b>harus dihitung pada waktu stok di file</b> (mis. setelah tutup / sebelum buka).
+          Bila fisik dihitung belakangan, penjualan, mutasi, dan penerimaan sejak itu <b>terhitung dua kali</b>: unduh template baru (Stok per = waktu hitung), salin angka Fisik, lalu upload ulang.
+          <label style="display:block;margin-top:8px"><input type="checkbox" id="okLamaOk"> Fisik memang dihitung pada waktu stok di file tersebut</label></div>` : ''}
         ${dok.length && !masalah.length ? `<div class="row" style="margin-top:12px;flex-wrap:wrap"><input id="okCatatan" placeholder="Catatan (opsional), mis. opname rak depan oleh Andi" maxlength="200" style="flex:1;min-width:240px">
           <button class="btn primary" id="okKirim">Kirim ke toko ${esc(data.kode)}</button></div>` : ''}</div>`;
       const kirim = $('#okKirim', box);
       if (!kirim) return;
       kirim.addEventListener('click', async () => {
+        if (lama.length && !$('#okLamaOk', box).checked) return toast('Centang dulu konfirmasi waktu hitung fisik, atau unduh template baru.', 'bad');
         const ok = await konfirmasi(`Kirim opname ke ${data.kode}`, `Stok Trizone <b>${esc(data.kode)} · ${esc(namaToko(data.kode))}</b> akan diubah: ${dok.map((d) => `${esc(d.label)} ${num(d.baris.length)} barang`).join(', ')}. Lanjutkan?`, 'Kirim ke toko');
         if (!ok) return;
         const hasil = await sibuk(kirim, () => rpc('buat_opname_kantor', { p_kode_toko: data.kode, p_catatan: $('#okCatatan', box).value || null,

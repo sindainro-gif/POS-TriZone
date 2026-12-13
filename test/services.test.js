@@ -369,11 +369,16 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     d2.tx(() => d2.run("UPDATE stock_receptions SET received_at = '2020-01-01 10:00:00', entered_at = '2020-01-01 10:00:00' WHERE id = ?", [oldRc.id]));
     throwsMsg(() => s.cancelReception({ id: oldRc.id, ...req() }), /7 hari terakhir/);
     // Tanggal terima mundur: received_at = tanggal itu (jam saat dicatat); batas 7 hari dihitung dari waktu dicatat
-    const back = s.createReception({ reference_no: 'SJ-MUNDUR', received_date: '2026-01-05', items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] });
-    assert.ok(back.received_at.startsWith('2026-01-05 ') && back.entered_at.slice(0, 10) === localNow().slice(0, 10));
+    const mundur = (() => { const x = new Date(`${localNow().slice(0, 10)}T00:00:00Z`); x.setUTCDate(x.getUTCDate() - 10); return x.toISOString().slice(0, 10); })();
+    const back = s.createReception({ reference_no: 'SJ-MUNDUR', received_date: mundur, items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] });
+    assert.ok(back.received_at.startsWith(`${mundur} `) && back.entered_at.slice(0, 10) === localNow().slice(0, 10));
     assert.ok(!back.cancel_block);
     throwsMsg(() => s.createReception({ reference_no: 'SJ-NANTI', received_date: '2999-01-01', items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] }), /setelah hari ini/);
     throwsMsg(() => s.createReception({ reference_no: 'SJ-SALAH', received_date: '05-01-2026', items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] }), /Tanggal terima tidak valid/);
+    // Tanggal & bulan tertukar (09-12 terbaca 12 September): lebih dari 45 hari ke belakang ditolak, 45 hari masih boleh
+    const daysAgo = (n) => { const x = new Date(`${localNow().slice(0, 10)}T00:00:00Z`); x.setUTCDate(x.getUTCDate() - n); return x.toISOString().slice(0, 10); };
+    throwsMsg(() => s.createReception({ reference_no: 'SJ-TERTUKAR', received_date: daysAgo(46), items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] }), /46 hari yang lalu\. Periksa lagi tanggal dan bulannya/);
+    assert.ok(s.createReception({ reference_no: 'SJ-45HARI', received_date: daysAgo(45), items: [{ sku: 'BT-A', qty: 1, destination: 'floor' }] }).received_at.startsWith(daysAgo(45)));
     // Dokumen otomatis (pesanan / batal nota) tidak bisa dibatalkan di sini
     const auto = s.createTransferDoc({ from_zone: 'floor', to_zone: 'damaged', reason: 'Pesanan PSN-20261123-0001 diambil pelanggan', items: [{ sku: 'BT-A', qty: 1 }] });
     throwsMsg(() => s.cancelTransferDoc({ id: auto.id, ...req() }), /pesanan diambil/);
@@ -596,9 +601,10 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     ];
     const plan = svc.importOpname({ rows, dry_run: true });
     assert.deepStrictEqual(plan.zones, [
-      { zone: 'floor', line_count: 1, plus_qty: 2, minus_qty: 0, count_at: null },
-      { zone: 'damaged', line_count: 2, plus_qty: 3, minus_qty: 0, count_at: null },
+      { zone: 'floor', line_count: 1, plus_qty: 2, minus_qty: 0, count_at: null, age_hours: 0, moved: 0, stale: false },
+      { zone: 'damaged', line_count: 2, plus_qty: 3, minus_qty: 0, count_at: null, age_hours: 0, moved: 0, stale: false },
     ]);
+    assert.strictEqual(plan.stale, false);
     assert.strictEqual(plan.errors.length, 2);
     assert.match(plan.errors[0], /Baris 4: .*KODE-ASING-OP/);
     assert.match(plan.errors[1], /Baris 6: Fisik Display Toko "Opname C"/);
@@ -657,15 +663,21 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     ];
     const plan = svc.importOpname({ rows, dry_run: true });
     assert.strictEqual(plan.dated, true);
-    assert.deepStrictEqual(plan.zones, [
-      { zone: 'floor', line_count: 3, plus_qty: 0, minus_qty: 9, count_at: '2026-01-01 08:30:00' },
-      { zone: 'damaged', line_count: 1, plus_qty: 0, minus_qty: 0, count_at: `${stamp}:00` },
+    const pick = (z) => ({ zone: z.zone, line_count: z.line_count, plus_qty: z.plus_qty, minus_qty: z.minus_qty, count_at: z.count_at, moved: z.moved, stale: z.stale });
+    assert.deepStrictEqual(plan.zones.map(pick), [
+      // Display Toko: Tanggal_Stok terlama 2026-01-01 dan 2 barang sudah berubah stoknya sejak itu → stok di file "lama"
+      { zone: 'floor', line_count: 3, plus_qty: 0, minus_qty: 9, count_at: '2026-01-01 08:30:00', moved: 2, stale: true },
+      { zone: 'damaged', line_count: 1, plus_qty: 0, minus_qty: 0, count_at: `${stamp}:00`, moved: 0, stale: false },
     ]);
+    assert.ok(plan.stale && plan.zones[0].age_hours > 24 && plan.zones[1].age_hours < 1 && plan.stale_hours === 6);
     assert.strictEqual(plan.errors.length, 3);
     assert.match(plan.errors[0], /Baris 5: .*belum terjadi/);
     assert.match(plan.errors[1], /Baris 6: .*tidak terbaca/);
     assert.match(plan.errors[2], /Baris 7: Stok Display Toko di file/);
-    const r = svc.importOpname({ rows, notes: 'Import tanggal' });
+    // Tanpa konfirmasi ditolak (stok tidak berubah); dengan konfirmasi (fisik memang dihitung saat itu) tersimpan
+    throwsMsg(() => svc.importOpname({ rows, notes: 'Import tanggal' }), /sudah lama dan 2 barang sudah berubah/);
+    assert.strictEqual(svc.getProduct('OP-A').floor_stock, 15);
+    const r = svc.importOpname({ rows, notes: 'Import tanggal', confirm_old: true });
     const floor = r.created.find((d) => d.zone === 'floor');
     assert.strictEqual(floor.count_at, '2026-01-01 08:30:00');
     assert.deepStrictEqual(floor.items.map((i) => [i.sku, i.system_qty, i.before_qty, i.counted_qty, i.diff]), [

@@ -1499,26 +1499,38 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     return { zones, count_at: countAt, dated, errors };
   }
 
-  // Import hasil opname: dry run = ringkasan selisih per zona; simpan = satu dokumen OP per zona
-  function importOpname({ rows, notes, dry_run = false } = {}) {
+  // Stok di file opname "lama": Tanggal_Stok sudah >= OPNAME_STALE_HOURS jam DAN stok barangnya sudah berubah sejak itu
+  // (terjual / mutasi / penerimaan). Selisih dihitung terhadap stok di file, jadi fisik harus dihitung PADA waktu itu;
+  // bila fisik dihitung belakangan, perubahan sesudah Tanggal_Stok terhitung dua kali (kasus opname kantor KRP 2026-12).
+  const OPNAME_STALE_HOURS = 6;
+  const hoursSince = (at) => (new Date(`${localNow().replace(' ', 'T')}Z`) - new Date(`${String(at).replace(' ', 'T')}Z`)) / 36e5;
+
+  // Import hasil opname: dry run = ringkasan selisih per zona; simpan = satu dokumen OP per zona.
+  // Stok di file lama (lihat di atas) hanya bisa disimpan dengan confirm_old: true (layar meminta konfirmasi).
+  function importOpname({ rows, notes, dry_run = false, confirm_old = false } = {}) {
     const { zones, count_at: countAt, dated, errors } = planOpnameImport(rows);
     const order = Object.keys(ZONE_COL).filter((z) => zones[z]);
-    if (dry_run) {
-      return {
-        dated,
-        zones: order.map((zone) => {
-          let plus = 0;
-          let minus = 0;
-          for (const it of zones[zone]) {
-            const base = it.baseline === null ? Number(getProduct(it.sku)[ZONE_COL[zone]]) || 0 : it.baseline;
-            const d = it.counted - base;
-            if (d > 0) plus += d;
-            else minus -= d;
-          }
-          return { zone, line_count: zones[zone].length, plus_qty: plus, minus_qty: minus, count_at: countAt[zone] || null };
-        }),
-        errors,
-      };
+    const summary = order.map((zone) => {
+      let plus = 0;
+      let minus = 0;
+      let moved = 0;
+      for (const it of zones[zone]) {
+        const now = Number(getProduct(it.sku)[ZONE_COL[zone]]) || 0;
+        const base = it.baseline === null ? now : it.baseline;
+        if (it.baseline !== null && now !== it.baseline) moved += 1;
+        const d = it.counted - base;
+        if (d > 0) plus += d;
+        else minus -= d;
+      }
+      const age = countAt[zone] ? Math.max(0, hoursSince(countAt[zone])) : 0;
+      return { zone, line_count: zones[zone].length, plus_qty: plus, minus_qty: minus, count_at: countAt[zone] || null,
+        age_hours: Math.round(age * 10) / 10, moved, stale: !!countAt[zone] && age >= OPNAME_STALE_HOURS && moved > 0 };
+    });
+    const stale = summary.filter((z) => z.stale);
+    if (dry_run) return { dated, zones: summary, stale: stale.length > 0, stale_hours: OPNAME_STALE_HOURS, errors };
+    if (stale.length && !confirm_old) {
+      fail(`Stok di file opname per ${stale[0].count_at.slice(0, 16)} sudah lama dan ${stale.reduce((s, z) => s + z.moved, 0)} barang sudah berubah stoknya sejak itu. `
+        + 'Pastikan fisik memang dihitung pada waktu itu, atau unduh template baru.');
     }
     const created = order.map((zone) => createOpname({ zone, notes, items: zones[zone], count_at: countAt[zone] }));
     return { created, errors };
@@ -1532,8 +1544,12 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     if (!d) return now;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(new Date(`${d}T00:00:00Z`).getTime())) fail('Tanggal terima tidak valid.');
     if (d > now.slice(0, 10)) fail('Tanggal terima tidak boleh setelah hari ini.');
+    // Lebih dari RECEIVED_MAX_DAYS hari ke belakang hampir pasti salah ketik (mis. 09-12 terbaca 12 September)
+    const days = Math.round((new Date(`${now.slice(0, 10)}T00:00:00Z`) - new Date(`${d}T00:00:00Z`)) / 864e5);
+    if (days > RECEIVED_MAX_DAYS) fail(`Tanggal terima ${d} sudah ${days} hari yang lalu. Periksa lagi tanggal dan bulannya (maksimal ${RECEIVED_MAX_DAYS} hari ke belakang).`);
     return `${d} ${now.slice(11)}`;
   }
+  const RECEIVED_MAX_DAYS = 45;
 
   function createReception({ reference_no, supplier_name, notes, items = [], received_date } = {}) {
     const ref = toStr(reference_no, 'No. Surat Jalan / Nota', { required: true, max: 60 });

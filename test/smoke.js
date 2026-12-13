@@ -636,7 +636,19 @@ app.on('browser-window-created', (_e, win) => {
       await wait(400);
       const noDate = await run(`({ toast: [...document.querySelectorAll('#toasts .toast')].map((t) => t.innerText).join(' | '), focus: document.activeElement.id, modal: document.querySelectorAll('#modalRoot .modal').length })`);
       if (!/Tanggal terima barang wajib/.test(noDate.toast) || noDate.focus !== 'rcDate' || noDate.modal) throw new Error('penerimaan tanpa tanggal seharusnya ditolak');
-      const kemarin = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+      const hariLalu = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+      const kemarin = hariLalu(1);
+      // 20 hari lalu: tanggal ditulis lengkap (merah) dan Simpan meminta konfirmasi; Batal → tidak tersimpan
+      await run(`(() => { const i = document.querySelector('#rcDate'); i.value = '${hariLalu(20)}'; i.dispatchEvent(new Event('input')); })()`);
+      const oldDate = await run(`({ text: document.querySelector('#rcDateText').innerText, red: document.querySelector('#rcDateText').classList.contains('diff-neg'), lang: navigator.language })`);
+      await run(`document.querySelector('#rcSave').click()`);
+      await wait(400);
+      const oldAsk = await run(`({ title: (document.querySelector('#modalRoot .modal-head') || {}).innerText || '', body: (document.querySelector('#modalRoot .modal-body') || {}).innerText || '' })`);
+      await run(`document.querySelector('#modalRoot .modal-foot .btn.ghost').click()`);
+      await wait(300);
+      console.log('tanggal terima lama:', JSON.stringify({ oldDate, oldAsk: oldAsk.title }));
+      if (!/^id/.test(oldDate.lang) || !/\(20 hari lalu\)$/.test(oldDate.text) || !/(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)/.test(oldDate.text) || !oldDate.red
+        || oldAsk.title !== 'Periksa Tanggal Terima' || !/20 hari/.test(oldAsk.body) || svc.listReceptions({ q: 'SJ-ENTER' }).length) throw new Error('tanggal terima lama seharusnya ditulis lengkap & dikonfirmasi');
       await run(`document.querySelector('#rcDate').value = '${kemarin}'`);
       await run(`document.querySelector('#rcSave').click()`);
       await wait(400);
@@ -719,6 +731,29 @@ app.on('browser-window-created', (_e, win) => {
       ] }).then((r) => r.data.created[0])`);
       console.log('import Opname bertanggal:', JSON.stringify({ doc: opDated.doc_no, count_at: opDated.count_at, items: opDated.items }));
       if (svc.getProduct('IMP-SMK').warehouse_stock !== 8 || opDated.items[0].diff !== -2 || !opDated.count_at) throw new Error('selisih opname bertanggal tidak diterapkan ke stok sekarang');
+      // Stok di file sudah lama (1 Jan) dan stoknya sudah berubah sejak itu: peringatan merah + centang konfirmasi wajib
+      const csvLama = path.join(out, 'opname-lama.csv');
+      fs.writeFileSync(csvLama, 'Kode,Nama_Barang,Display Toko,Fisik Display Toko,Gudang Utama,Fisik Gudang Utama,Gudang BS,Fisik Gudang BS,Tanggal_Stok\n'
+        + `IMP-SMK,,${svc.getProduct('IMP-SMK').floor_stock + 5},${svc.getProduct('IMP-SMK').floor_stock + 6},,,,,2026-01-01 08:00\n`);
+      const floorLama = svc.getProduct('IMP-SMK').floor_stock;
+      await run(`go('opname')`);
+      await wait(500);
+      process.env.POS_OPEN_FILE = csvLama;
+      await run(`document.querySelector('#opImport').click()`);
+      await wait(1200);
+      delete process.env.POS_OPEN_FILE;
+      const stale = await run(`({ body: document.querySelector('#modalRoot .modal-body').innerText.replace(/\\s+/g, ' '), box: !!document.querySelector('#opStaleOk') })`);
+      await shot('06c-opname-stok-file-lama');
+      await run(`document.querySelector('#modalRoot .modal-foot .btn.primary').click()`); // tanpa centang → ditolak
+      await wait(500);
+      const staleNo = { stock: svc.getProduct('IMP-SMK').floor_stock, open: await run(`!!document.querySelector('#opStaleOk')`),
+        toast: await run(`[...document.querySelectorAll('#toasts .toast')].map((t) => t.innerText).join(' | ')`) };
+      await run(`(() => { document.querySelector('#opStaleOk').checked = true; document.querySelector('#modalRoot .modal-foot .btn.primary').click(); })()`);
+      await wait(900);
+      console.log('opname stok file lama:', JSON.stringify({ box: stale.box, stockNo: staleNo.stock, after: svc.getProduct('IMP-SMK').floor_stock }));
+      if (!/Stok di file sudah lama/.test(stale.body) || !/1 barang sudah berubah stoknya/.test(stale.body) || !stale.box
+        || staleNo.stock !== floorLama || !staleNo.open || !/Centang dulu konfirmasi/.test(staleNo.toast)
+        || svc.getProduct('IMP-SMK').floor_stock !== floorLama + 1) throw new Error('opname dengan stok di file lama seharusnya meminta konfirmasi');
 
       // Barang masuk → antrian label → cetak (PDF ukuran 106×20 mm)
       svc.importRows([{ Barcode: '4006381333931', SKU: 'BRS-001', Nama_Barang: 'Penebah Lidi @50 PCS Sima', Merk: 'Sima', Harga_Jual: 6000, Rasio_Isi_Dus: 50 }]);
