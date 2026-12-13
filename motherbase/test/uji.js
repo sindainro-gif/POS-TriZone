@@ -249,7 +249,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1671,6 +1671,29 @@ function fileAccurate() {
   assert.throws(() => kartu(ADMIN, 'UJ-KESET', '2026-11-10', '2026-11-01', null), /Periode tidak valid/);
   assert.throws(() => q("set role anon; select public.kartu_stok('TRP', 'UJ-KESET', '2026-11-01', '2026-11-10', null)"), /permission denied/);
   ok('penjualan per nota: semua nota & total = baris penjualan, kasir & metode, nota dibatalkan ↔ pembatalan, cari nomor / barang, hak akses; kartu stok: saldo awal & akhir = Mutasi Item per zona, saldo berjalan, nota / pembatalan / mutasi / penerimaan per baris, staf toko tanpa nomor nota, hak akses');
+
+  // Penerimaan: stok memakai waktu dicatat di toko (entered_at), Tanggal Terima Barang hanya patokan kantor
+  assert.strictEqual(q("select count(*) from penerimaan_toko where kode_toko = 'TRP' and dicatat_at is null"), '0', 'Trizone mengirim waktu dicatat');
+  const dicatat = q("select to_char(now() at time zone 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS')");
+  const rcTgl = (entered) => lit({ receptions: [{ reference_no: 'DO.UJI.TGL', supplier_name: 'PT Uji', notes: '', received_at: '2026-09-12 10:00:00',
+    ...(entered ? { entered_at: entered } : {}), total_items_count: 7, items: [{ line_no: 1, sku: 'UJ-KESET', qty: 7, pack_type: 'Biji', destination: 'floor' }] }] });
+  const hasilTgl = q(`begin;
+    select mb.terapkan_dokumen('TRP', ${rcTgl(dicatat)}) is not null;
+    select mb.tgl_wib(diterima_at) || '|' || mb.tgl_wib(dicatat_at) from penerimaan_toko where no_sj = 'DO.UJI.TGL';
+    select mb.tgl_wib(waktu) from v_ledger_toko where referensi = 'DO.UJI.TGL';
+    select mb.terapkan_dokumen('TRP', ${rcTgl(null)}) is not null;
+    select (dicatat_at is not null)::text from penerimaan_toko where no_sj = 'DO.UJI.TGL';
+    select count(*) from public.laporan_dokumen_toko(mb.tgl_wib(now()), mb.tgl_wib(now()), 'TRP', 'penerimaan') where no_dokumen = 'DO.UJI.TGL';
+    select count(*) from public.laporan_dokumen_toko('2026-09-12', '2026-09-12', 'TRP', 'penerimaan') where no_dokumen = 'DO.UJI.TGL';
+    select tgl_terima from mb.terima_sj_toko('TRP') where no_sj = 'DO.UJI.TGL';
+    set role authenticated; set request.jwt.claim.sub = '${ADMIN}';
+    select (x->>'masuk') from jsonb_array_elements(public.kartu_stok('TRP', 'UJ-KESET', mb.tgl_wib(now()), mb.tgl_wib(now()), 'floor')->'baris') x where x->>'referensi' = 'DO.UJI.TGL';
+    select count(*) from jsonb_array_elements(public.laporan_penerimaan('2026-09-12', '2026-09-12', 'TRP')->'baris') x where x->>'no_sj' = 'DO.UJI.TGL';
+    reset role; rollback`).split('\n');
+  const hari = dicatat.slice(0, 10);
+  assert.deepStrictEqual(hasilTgl, ['t', `2026-09-12|${hari}`, hari, 't', 'true', '1', '0', hari, '7.000', '1'], hasilTgl.join(' / '));
+  assert.strictEqual(q("select count(*) from penerimaan_toko where no_sj = 'DO.UJI.TGL'"), '0');
+  ok('penerimaan: Mutasi Item / Kartu Stok / daftar dokumen / persediaan memakai waktu dicatat di toko (bukan Tanggal Terima Barang yang tertukar), kiriman tanpa waktu dicatat tidak menghapusnya; Laporan Penerimaan tetap menurut tanggal terima');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

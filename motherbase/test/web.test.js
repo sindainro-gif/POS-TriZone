@@ -438,6 +438,12 @@ function pdfTeks(halaman) {
     // File yang sama dikirim lagi: ditolak (selisih tidak boleh dihitung dua kali)
     await page.setInputFiles('#okFile', fileHasil);
     await page.waitForSelector('#okKirim');
+    // Stok sudah berubah sejak stok di file → peringatan stok lama; tanpa centang tidak bisa dikirim
+    if (await page.$('#okLamaOk')) {
+      await page.click('#okKirim');
+      await toastCocok(/Centang dulu konfirmasi waktu hitung fisik/);
+      await page.check('#okLamaOk');
+    }
     await page.click('#okKirim');
     await page.click('.modal-kaki .btn.primary');
     await toastCocok(/sudah diopname kantor setelah stok di file/);
