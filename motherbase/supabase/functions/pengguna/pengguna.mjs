@@ -7,7 +7,7 @@
 //          wajibkan_ganti_sandi: hanya owner) tetap berlaku.
 //
 // Permintaan:
-//   { aksi: 'buat', email, nama, peran, kode_toko, sandi }   akun baru + data pengguna, wajib ganti sandi
+//   { aksi: 'buat', email, nama, peran, kode_toko, toko_lain?, sandi }   akun baru + data pengguna, wajib ganti sandi
 //   { aksi: 'reset_sandi', email, sandi }                    kata sandi sementara baru, wajib ganti sandi
 //   { aksi: 'hapus', email }                                 hapus akun, hanya bila belum punya riwayat
 //                                                            (riwayat_pengguna); kalau ada → 409, nonaktifkan saja
@@ -15,6 +15,8 @@
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DUPLIKAT = /already|registered|exists|duplicate|unique/i;
+// Akun toko (punya toko utama, boleh beberapa toko lewat toko_lain)
+const PERAN_TOKO = ['pemilik_toko', 'pemilik_keuangan', 'staf_toko'];
 
 export class GalatPengguna extends Error {
   constructor(status, pesan) {
@@ -63,7 +65,8 @@ export async function kelolaPengguna({ admin, db, permintaan }) {
     if (!nama) throw new GalatPengguna(400, 'Nama wajib diisi.');
     const peran = String(p.peran || '');
     const atur = () => db.rpc('atur_pengguna', {
-      p_email: email, p_nama: nama, p_peran: peran, p_kode_toko: ['pemilik_toko', 'staf_toko'].includes(peran) ? (p.kode_toko || null) : null, p_aktif: true,
+      p_email: email, p_nama: nama, p_peran: peran, p_kode_toko: PERAN_TOKO.includes(peran) ? (p.kode_toko || null) : null, p_aktif: true,
+      ...(PERAN_TOKO.includes(peran) && Array.isArray(p.toko_lain) ? { p_toko_lain: p.toko_lain.map(String) } : {}),
     });
     let idBaru = null;
     try {

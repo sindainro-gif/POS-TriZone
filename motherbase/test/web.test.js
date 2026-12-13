@@ -1816,6 +1816,77 @@ function pdfTeks(halaman) {
     await shot('12-staf-toko-laporan');
     ok('staf toko: menu hanya Stok & Barang dan Laporan, halaman lain dialihkan, Mutasi Item tanpa kolom Penjualan (layar & Excel), Kartu Stok tanpa nomor nota, Penerimaan & Retur hanya tokonya');
 
+    // Pemilik toko + Keuangan dengan dua toko: owner menambah akun (toko utama PAM + toko lain TRP)
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('owner@contoh.local', 'owner123');
+    await buka('pengguna');
+    await page.click('#pgTambah');
+    await page.fill('#uEmail', 'pk.baru@contoh.local');
+    await page.fill('#uNama', 'Pemilik Keuangan Baru');
+    await page.selectOption('#uPeran', 'admin_kantor');
+    assert.deepStrictEqual([await page.isVisible('#uTokoL'), await page.isVisible('#uTokoLainL')], [false, false]);
+    await page.selectOption('#uPeran', 'pemilik_keuangan');
+    assert.deepStrictEqual([await page.isVisible('#uTokoL'), await page.isVisible('#uTokoLainL')], [true, true]);
+    await page.selectOption('#uToko', 'PAM');
+    assert.strictEqual(await page.isVisible('#uTokoLainL label[data-kode="PAM"]'), false, 'toko utama tidak bisa dicentang lagi');
+    await page.check('.uTokoLain[value="TRP"]');
+    await page.fill('#uSandi', 'sementara123');
+    await shot('13a-pengguna-beberapa-toko');
+    await page.click('.modal-kaki .btn.primary');
+    await page.waitForSelector('#infoLogin');
+    await page.click('.modal-kaki .btn.primary');
+    await page.waitForFunction(() => /pk\.baru@contoh\.local[\s\S]*Pemilik toko \+ Keuangan[\s\S]*PAM \+ TRP/.test(document.querySelector('#pgDaftar').textContent));
+    assert.deepStrictEqual(await db("select p.peran::text, p.kode_toko, (select array_agg(kode_toko::text) from pengguna_toko t where t.pengguna_id = p.id) as lain from pengguna p join auth.users u on u.id = p.id where u.email = 'pk.baru@contoh.local'"),
+      [{ peran: 'pemilik_keuangan', kode_toko: 'PAM', lain: ['TRP'] }]);
+    // Ubah: centang toko lain tampil sesuai data, toko lain dicabut lalu dikembalikan
+    await page.click('#pgDaftar tr.klik:has-text("pk.baru@contoh.local")');
+    assert.strictEqual(await page.isChecked('.uTokoLain[value="TRP"]'), true);
+    await page.uncheck('.uTokoLain[value="TRP"]');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/disimpan/);
+    await tungguDb("select count(*)::int as n from pengguna_toko t join auth.users u on u.id = t.pengguna_id where u.email = 'pk.baru@contoh.local'", [0]);
+    await tunggu(400);
+    await page.click('#pgDaftar tr.klik:has-text("pk.baru@contoh.local")');
+    await page.check('.uTokoLain[value="TRP"]');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select count(*)::int as n from pengguna_toko t join auth.users u on u.id = t.pengguna_id where u.email = 'pk.baru@contoh.local'", [1]);
+    await keluar();
+    await loginSebagai('pk.baru@contoh.local', 'sementara123');
+    await page.waitForSelector('#sbForm');
+    await page.fill('#sbBaru1', 'rahasia-pk-1');
+    await page.fill('#sbBaru2', 'rahasia-pk-1');
+    await page.click('#sbBtn');
+    await page.waitForSelector('#isi .page-head');
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['ringkasan', 'penjualan', 'pesanan', 'stok', 'laporan', 'keuangan', 'asisten']);
+    assert.match(await page.textContent('.side-foot'), /Pemilik toko \+ Keuangan · PAM, TRP/);
+    await page.waitForSelector('#rkToko tbody tr');
+    assert.deepStrictEqual(await page.$$eval('#rkToko tbody tr td:first-child b', (x) => x.map((e) => e.textContent)), ['TRP', 'PAM'], 'data dua tokonya');
+    for (const h of ['pembelian', 'pengguna', 'toko', 'kiriman']) {
+      await page.goto(`${BASE}/#${h}`);
+      await page.waitForSelector('#isi .page-head');
+      assert.match(await page.textContent('#isi h1'), /Ringkasan/, `pemilik toko + keuangan: #${h} dialihkan`);
+    }
+    // Keuangan dua tokonya, saldo awal bisa diubah, batal jurnal tersedia; aturan bank semua toko tidak bisa diubah
+    await buka('keuangan');
+    await page.waitForSelector('#kuToko');
+    assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM']);
+    await page.waitForSelector('#kuIsi tr[data-akun]');
+    await page.click('#kuTab [data-t="pengaturan"]');
+    await page.waitForSelector('#kuSa tr[data-akun="1101"] .saD');
+    assert.deepStrictEqual([await page.$eval('#kuSa tr[data-akun="1101"] .saD', (i) => i.disabled), await page.locator('#kuSimpanSa').count(), await page.locator('#kuSimpanAtur').count()], [false, 1, 1]);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.waitForSelector('#kuBaru');
+    await page.click('#kuTab [data-t="bank"]');
+    await page.waitForSelector('#kuAturan');
+    await page.click('#kuAturan');
+    await page.waitForSelector('#arIsi table');
+    assert.deepStrictEqual([await page.locator('.modal-kaki button:has-text("Aturan baru")').count(), await page.locator('#arIsi [data-ubah]').count()], [0, 0]);
+    assert.match(await page.textContent('.modal'), /Aturan diubah oleh owner \/ admin kantor/);
+    await page.click('.modal-kaki .btn.primary');
+    await shot('13b-pemilik-keuangan');
+    ok('pemilik toko + keuangan: owner memberi toko utama + toko lain (centang, cabut, kembalikan), menu toko + Keuangan, data dua tokonya, Keuangan dua toko dengan saldo awal & pengaturan bisa diubah, aturan bank semua toko tidak bisa diubah, halaman kantor dialihkan');
+
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
     const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k) && !/TIDAK-ADA-123 tidak ada di daftar barang/.test(k));
     assert.deepStrictEqual(nyata, [], `error di konsol browser:\n${nyata.join('\n')}`);

@@ -40,7 +40,7 @@ async function t(nama, fn) {
         if (fn === 'atur_pengguna') {
           if (aturGagal) throw new Error(aturGagal);
           if (!w.akun.has(a.p_email)) throw new Error('Akun belum ada');
-          w.pengguna.set(a.p_email, { nama: a.p_nama, peran: a.p_peran, kode_toko: a.p_kode_toko, aktif: a.p_aktif, wajib: false });
+          w.pengguna.set(a.p_email, { nama: a.p_nama, peran: a.p_peran, kode_toko: a.p_kode_toko, aktif: a.p_aktif, wajib: false, ...('p_toko_lain' in a ? { toko_lain: a.p_toko_lain } : {}) });
           return {};
         }
         if (fn === 'wajibkan_ganti_sandi') { w.pengguna.get(a.p_email).wajib = true; return null; }
@@ -138,6 +138,16 @@ async function t(nama, fn) {
     assert.strictEqual(w.pengguna.get('staf@x.id').kode_toko, 'TRP');
     await w.jalan({ aksi: 'buat', email: 'adm@x.id', nama: 'Adm', peran: 'admin_kantor', kode_toko: 'TRP', sandi: 'sementara1' });
     assert.strictEqual(w.pengguna.get('adm@x.id').kode_toko, null);
+  });
+
+  await t('buat: pemilik toko + keuangan membawa toko utama & toko lain; peran kantor tanpa toko lain', async () => {
+    const w = dunia();
+    await w.jalan({ aksi: 'buat', email: 'pk@x.id', nama: 'PK', peran: 'pemilik_keuangan', kode_toko: 'MLG', toko_lain: ['TRP', 'PAM'], sandi: 'sementara1' });
+    assert.deepStrictEqual([w.pengguna.get('pk@x.id').kode_toko, w.pengguna.get('pk@x.id').toko_lain], ['MLG', ['TRP', 'PAM']]);
+    await w.jalan({ aksi: 'buat', email: 'pt@x.id', nama: 'PT', peran: 'pemilik_toko', kode_toko: 'TRP', sandi: 'sementara1' });
+    assert.ok(!('toko_lain' in w.pengguna.get('pt@x.id')));   // tanpa isian = tidak diubah
+    await w.jalan({ aksi: 'buat', email: 'ad2@x.id', nama: 'Ad', peran: 'admin_kantor', kode_toko: 'TRP', toko_lain: ['MLG'], sandi: 'sementara1' });
+    assert.deepStrictEqual([w.pengguna.get('ad2@x.id').kode_toko, 'toko_lain' in w.pengguna.get('ad2@x.id')], [null, false]);
   });
 
   console.log(`\n${lulus} uji pengguna lulus`);

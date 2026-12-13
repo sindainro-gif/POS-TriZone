@@ -249,7 +249,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1694,6 +1694,72 @@ function fileAccurate() {
   assert.deepStrictEqual(hasilTgl, ['t', `2026-09-12|${hari}`, hari, 't', 'true', '1', '0', hari, '7.000', '1'], hasilTgl.join(' / '));
   assert.strictEqual(q("select count(*) from penerimaan_toko where no_sj = 'DO.UJI.TGL'"), '0');
   ok('penerimaan: Mutasi Item / Kartu Stok / daftar dokumen / persediaan memakai waktu dicatat di toko (bukan Tanggal Terima Barang yang tertukar), kiriman tanpa waktu dicatat tidak menghapusnya; Laporan Penerimaan tetap menurut tanggal terima');
+
+  // ---------------------------------------------------------------- Beberapa toko per akun & pemilik toko + keuangan
+  const PK = '00000000-0000-0000-0000-0000000000a8';
+  q(`insert into auth.users (id, email) values ('${PK}', 'pk@uji.local')`);
+  q(`insert into keuangan_toko (kode_toko, tanggal_mulai) values ('PAM', '${mulaiKu}') on conflict (kode_toko) do nothing`);
+  const aturPK = (lain, peran = 'pemilik_keuangan', utama = "'MLG'") => sebagai(OWNER,
+    `select public.atur_pengguna('pk@uji.local', 'Pemilik Keuangan', '${peran}', ${utama}, true, ${lain === null ? 'null' : `array[${lain.map((k) => `'${k}'`).join(',')}]::text[]`})`);
+  assert.throws(() => aturPK(['TRP'], 'pemilik_keuangan', 'null'), /Kode toko wajib/);
+  assert.throws(() => aturPK(['TRP', 'ZZZ']), /Toko ZZZ tidak dikenal/);
+  assert.throws(() => sebagai(ADMIN, "select public.atur_pengguna('pk@uji.local', 'X', 'pemilik_toko', 'MLG', true, array['TRP']::text[])"), /Hanya owner/);
+  aturPK(['TRP', 'MLG', 'TRP']);   // toko utama & dobel diabaikan
+  const tokoLainPK = () => q(`select coalesce(string_agg(kode_toko, ',' order by kode_toko), '') from pengguna_toko where pengguna_id = '${PK}'`);
+  assert.strictEqual(tokoLainPK(), 'TRP');
+  assert.deepStrictEqual(JSON.parse(sebagai(OWNER, "select json_agg(toko_lain) from public.daftar_pengguna() where email = 'pk@uji.local'")), [['TRP']]);
+  assert.deepStrictEqual(ku(PK, 'saya').toko_lain, ['TRP']);
+  // Data dua toko terbuka (termasuk uang), toko lain tertutup
+  for (const t of ['penjualan', 'stok_toko', 'penerimaan_toko', 'pesanan_toko', 'shift']) {
+    assert.strictEqual(sebagai(PK, `select count(*) from ${t} where kode_toko = 'TRP'`), q(`select count(*) from ${t} where kode_toko = 'TRP'`), t);
+    assert.strictEqual(sebagai(PK, `select count(*) from ${t} where kode_toko not in ('TRP', 'MLG')`), '0', t);
+  }
+  assert.deepStrictEqual(sebagai(PK, 'select string_agg(kode, \',\' order by kode) from public.status_koneksi_toko()'), 'MLG,TRP');
+  assert.deepStrictEqual(sebagai(PMLG, 'select string_agg(kode, \',\' order by kode) from public.status_koneksi_toko()'), 'MLG');
+  assert.strictEqual(sebagai(PK, 'select public.minta_update_toko()'), '2');
+  assert.strictEqual(sebagai(PK, "select public.minta_update_toko('TRP')"), '1');
+  assert.throws(() => sebagai(PK, "select public.minta_update_toko('PAM')"), /hanya untuk toko Anda/);
+  assert.notStrictEqual(JSON.parse(sebagai(PK, `select public.laporan_mutasi_item('TRP', '${mulaiKu}', '${hariKu}')`)).baris.length, 0);
+  assert.throws(() => sebagai(PK, `select public.laporan_mutasi_item('PAM', '${mulaiKu}', '${hariKu}')`), /Akses ditolak/);
+  // Keuangan: hanya tokonya, termasuk yang khusus owner; pengaturan semua toko tetap kantor
+  assert.deepStrictEqual(ku(PK, 'keuangan_toko_aktif').map((t) => t.kode_toko), ['TRP']);
+  assert.deepStrictEqual(ku(OWNER, 'keuangan_toko_aktif').map((t) => t.kode_toko).sort(), ['PAM', 'TRP']);
+  assert.strictEqual(NK.susunNeraca(ku(PK, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  assert.throws(() => sebagai(PK, `select public.keuangan_neraca('PAM', '${hariKu}')`), /keuangan toko PAM bukan toko Anda/);
+  assert.throws(() => sebagai(PK, "select public.keuangan_ap_ringkas('PAM')"), /bukan toko Anda/);
+  assert.throws(() => sebagai(PMLG, `select public.keuangan_neraca('TRP', '${hariKu}')`), /owner dan admin kantor/);
+  const akunTrf = q("select akun_transfer from keuangan_toko where kode_toko = 'TRP'");
+  sebagai(PK, `select public.keuangan_atur_toko('TRP', '${mulaiKu}', '${akunTrf}')`);   // khusus owner → boleh untuk tokonya
+  assert.throws(() => sebagai(ADMIN, `select public.keuangan_atur_toko('TRP', '${mulaiKu}', '${akunTrf}')`), /Hanya owner/);
+  const jPK = Number(sebagai(PK, `select public.keuangan_buat_jurnal('TRP', '${mulaiKu}', 'Uji pemilik keuangan', ${lit([{ akun: '6101', debit: 1000 }, { akun: '1101', kredit: 1000 }])})`));
+  assert.ok(jPK > 0);
+  sebagai(PK, `select public.keuangan_batal_jurnal(${jPK}, 'uji batal')`);
+  assert.ok(ku(PK, 'keuangan_ap_ringkas', "'TRP'").keuangan);
+  assert.ok(Array.isArray(ku(PK, 'keuangan_bank_daftar_aturan')));
+  assert.throws(() => sebagai(PK, `select public.keuangan_bank_simpan_aturan(${lit({ kata_kunci: 'UJI PK', arah: 'keluar', lawan: '6101' })})`), /semua toko/);
+  assert.ok(ku(PK, 'keuangan_daftar_akun').length > 0);
+  // Toko tambahan dicabut: TRP tertutup lagi
+  aturPK([]);
+  assert.strictEqual(tokoLainPK(), '');
+  assert.strictEqual(sebagai(PK, "select count(*) from penjualan where kode_toko = 'TRP'"), '0');
+  assert.throws(() => sebagai(PK, `select public.keuangan_neraca('TRP', '${hariKu}')`), /bukan toko Anda/);
+  assert.deepStrictEqual(ku(PK, 'keuangan_toko_aktif'), []);
+  // Tanpa p_toko_lain (web / fungsi lama) = toko tambahan tidak diubah
+  aturPK(['TRP']);
+  sebagai(OWNER, "select public.atur_pengguna('pk@uji.local', 'Pemilik Keuangan', 'pemilik_toko', 'MLG', true)");
+  assert.strictEqual(tokoLainPK(), 'TRP');
+  // Pemilik toko biasa dengan dua toko: data uang kedua toko, tanpa Keuangan
+  assert.strictEqual(sebagai(PK, "select count(*) from penjualan where kode_toko = 'TRP'"), q("select count(*) from penjualan where kode_toko = 'TRP'"));
+  assert.throws(() => sebagai(PK, `select public.keuangan_neraca('TRP', '${hariKu}')`), /owner dan admin kantor/);
+  // Staf toko dengan toko tambahan: stok terbuka, uang tetap tertutup
+  sebagai(OWNER, "select public.atur_pengguna('staf.trp@uji.local', 'Staf Tropodo', 'staf_toko', 'TRP', true, array['MLG']::text[])");
+  assert.strictEqual(sebagai(STRP, 'select string_agg(kode, \',\' order by kode) from public.status_koneksi_toko()'), 'MLG,TRP');
+  assert.strictEqual(sebagai(STRP, 'select count(*) from penjualan'), '0');
+  // Peran kantor: toko tambahan dihapus
+  aturPK(['TRP'], 'admin_kantor', 'null');
+  assert.strictEqual(tokoLainPK(), '');
+  sebagai(OWNER, "select public.atur_pengguna('staf.trp@uji.local', 'Staf Tropodo', 'staf_toko', 'TRP', true, '{}'::text[])");
+  ok('beberapa toko per akun: toko tambahan diatur owner (dobel & toko utama diabaikan, toko tak dikenal ditolak, kosong = dicabut, tanpa isian = tetap, peran kantor = dihapus), data & laporan semua tokonya terbuka, toko lain tertutup; pemilik toko + keuangan: Keuangan hanya tokonya termasuk yang khusus owner (pengaturan, jurnal & batal), aturan bank semua toko tetap kantor; staf toko tetap tanpa uang');
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

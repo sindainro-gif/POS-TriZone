@@ -141,13 +141,18 @@ const peran = () => S.profil && S.profil.peran;
 const isOwner = () => peran() === 'owner';
 // Staf toko: satu toko, hanya Stok & Barang dan laporan barang (tanpa penjualan / uang)
 const isStafToko = () => peran() === 'staf_toko';
-const PERAN_TOKO = ['pemilik_toko', 'staf_toko'];
-// Menu Keuangan (neraca, jurnal): owner dan admin kantor
-const isKeuangan = () => ['owner', 'admin_kantor'].includes(peran());
+// Akun toko: satu toko utama (kode_toko) + toko tambahan (toko_lain)
+const PERAN_TOKO = ['pemilik_toko', 'pemilik_keuangan', 'staf_toko'];
+// Menu Keuangan (neraca, jurnal): owner, admin kantor, dan pemilik toko + keuangan (hanya tokonya)
+const isKeuangan = () => ['owner', 'admin_kantor', 'pemilik_keuangan'].includes(peran());
+// Yang khusus owner di Keuangan (saldo awal, pengaturan, batal jurnal / upload): owner & pemilik toko + keuangan untuk tokonya
+const isOwnerKeuangan = () => ['owner', 'pemilik_keuangan'].includes(peran());
+// Aturan kata kunci bank berlaku untuk semua toko: hanya owner & admin kantor
+const isKeuanganKantor = () => ['owner', 'admin_kantor'].includes(peran());
 // AR: hanya Keuangan → Faktur & Pembayaran (faktur pemasok, pembayaran, dan pembagiannya)
 const isAR = () => peran() === 'ar';
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
-const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
+const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
 const head = (judul, ket, kanan = '') => `<div class="page-head"><div><h1>${esc(judul)}</h1>${ket ? `<p>${ket}</p>` : ''}</div>${kanan ? `<div class="row">${kanan}</div>` : ''}</div>`;
 const pilihToko = (id, nilai = '', semua = 'Semua toko') => `<select id="${id}" aria-label="Toko">${semua ? `<option value="">${esc(semua)}</option>` : ''}${S.toko.map((t) =>
@@ -2781,7 +2786,7 @@ async function hPengguna(el) {
     $('#pgJumlah', el).textContent = `${num(semua.length - nNonaktif)} pengguna aktif${nNonaktif ? ` · ${num(nNonaktif)} nonaktif${S.pgNonaktif ? '' : ' (disembunyikan)'}` : ''}`;
     const box = $('#pgDaftar', el);
     box.innerHTML = tabel([{ k: 'nama', judul: 'Nama', fmt: (v) => `<b>${esc(v)}</b>` }, { k: 'email', judul: 'Email' }, { k: 'peran', judul: 'Peran', fmt: (v) => esc(LABEL_PERAN[v] || v) },
-      { k: 'kode_toko', judul: 'Toko', fmt: (v) => esc(v || '-') },
+      { k: 'kode_toko', judul: 'Toko', fmt: (v, r) => (v ? `${esc(v)}${(r.toko_lain || []).length ? ` <span class="muted">+ ${esc(r.toko_lain.join(', '))}</span>` : ''}` : '-') },
       { k: 'aktif', judul: 'Status', fmt: (v, r) => `<span class="pill ${v ? 'ok' : ''}">${v ? 'Aktif' : 'Nonaktif'}</span>${r.wajib_ganti_sandi ? ' <span class="pill warn">Belum ganti sandi</span>' : ''}` }],
     rows, { klik: true });
     onBaris(box, rows, form);
@@ -2796,6 +2801,9 @@ async function hPengguna(el) {
     aksi.push({ label: baru ? 'Tambah' : 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
       const pr = $('#uPeran', m).value;
       const data = { email: $('#uEmail', m).value.trim(), nama: $('#uNama', m).value.trim(), peran: pr, kode_toko: PERAN_TOKO.includes(pr) ? $('#uToko', m).value : null };
+      // Toko tambahan (akun toko saja); toko utama tidak ikut
+      const tokoLain = PERAN_TOKO.includes(pr) ? [...m.querySelectorAll('.uTokoLain:checked')].map((c) => c.value).filter((k) => k !== data.kode_toko) : null;
+      if (tokoLain) data.toko_lain = tokoLain;
       if (baru) {
         const sandi = $('#uSandi', m).value.trim();
         const r = await panggilFungsi('pengguna', { aksi: 'buat', ...data, sandi });
@@ -2803,7 +2811,8 @@ async function hPengguna(el) {
         infoLogin(`Pengguna ${data.nama} ditambahkan`, r.email, sandi);
         return;
       }
-      await rpc('atur_pengguna', { p_email: data.email, p_nama: data.nama, p_peran: pr, p_kode_toko: data.kode_toko, p_aktif: $('#uAktif', m).value === '1' });
+      await rpc('atur_pengguna', { p_email: data.email, p_nama: data.nama, p_peran: pr, p_kode_toko: data.kode_toko, p_aktif: $('#uAktif', m).value === '1',
+        ...(tokoLain ? { p_toko_lain: tokoLain } : {}) });
       tutup(); toast('Pengguna disimpan.'); muat();
     } });
     modal({
@@ -2811,13 +2820,22 @@ async function hPengguna(el) {
       isi: `<form class="form" onsubmit="return false"><label class="f">Email (untuk login)<input id="uEmail" type="email" value="${esc(u.email || '')}" ${baru ? '' : 'readonly'}></label>
         <label class="f">Nama<input id="uNama" value="${esc(u.nama || '')}"></label>
         <div class="grid g2"><label class="f">Peran<select id="uPeran">${Object.entries(LABEL_PERAN).map(([k, l]) => `<option value="${k}" ${k === u.peran ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <label class="f" id="uTokoL">Toko${pilihToko('uToko', u.kode_toko || '', '')}</label></div>
+        <label class="f" id="uTokoL">Toko utama${pilihToko('uToko', u.kode_toko || '', '')}</label></div>
+        <div class="f" id="uTokoLainL"><span>Toko lain di akun ini (boleh lebih dari satu)</span>
+          <div class="row" style="flex-wrap:wrap;gap:4px 14px;margin-top:4px">${S.toko.map((t) => `<label class="row small" style="gap:5px" data-kode="${esc(t.kode)}"><input type="checkbox" class="uTokoLain" value="${esc(t.kode)}" ${(u.toko_lain || []).includes(t.kode) ? 'checked' : ''}>${esc(t.kode)} · ${esc(t.nama)}</label>`).join('')}</div></div>
         ${baru ? `<label class="f">Kata sandi sementara<div class="row"><input id="uSandi" value="${acakSandi()}" minlength="8" style="flex:1" autocomplete="off"><button class="btn sm" type="button" id="uAcak">Acak</button></div></label>`
     : `<label class="f">Status<select id="uAktif"><option value="1" ${u.aktif ? 'selected' : ''}>Aktif</option><option value="0" ${u.aktif ? '' : 'selected'}>Nonaktif</option></select></label>`}
-        <p class="muted small" style="margin:0">Owner: semua menu, menyetujui PO, membuat kunci toko. Admin / gudang / purchasing: semua menu kantor. Pemilik toko: hanya data tokonya. Staf toko: hanya Stok &amp; Barang dan laporan Mutasi Item, Penerimaan, Retur tokonya — tanpa penjualan &amp; uang. AR: hanya Keuangan → Faktur &amp; Pembayaran (mencatat dan membagi pembayaran ke pemasok).</p></form>`,
+        <p class="muted small" style="margin:0">Owner: semua menu, menyetujui PO, membuat kunci toko. Admin / gudang / purchasing: semua menu kantor. Pemilik toko: hanya data tokonya. Pemilik toko + Keuangan: seperti pemilik toko, ditambah menu Keuangan tokonya (boleh mengisi &amp; mengubah). Akun toko bisa memegang beberapa toko (Toko lain). Staf toko: hanya Stok &amp; Barang dan laporan Mutasi Item, Penerimaan, Retur tokonya — tanpa penjualan &amp; uang. AR: hanya Keuangan → Faktur &amp; Pembayaran (mencatat dan membagi pembayaran ke pemasok).</p></form>`,
       onBuka: (m) => {
-        const ubah = () => $('#uTokoL', m).classList.toggle('hidden', !PERAN_TOKO.includes($('#uPeran', m).value));
+        const ubah = () => {
+          const toko = PERAN_TOKO.includes($('#uPeran', m).value);
+          $('#uTokoL', m).classList.toggle('hidden', !toko);
+          $('#uTokoLainL', m).classList.toggle('hidden', !toko);
+          // Toko utama tidak bisa dicentang lagi sebagai toko lain
+          for (const l of m.querySelectorAll('#uTokoLainL label[data-kode]')) l.classList.toggle('hidden', l.dataset.kode === $('#uToko', m).value);
+        };
         $('#uPeran', m).addEventListener('change', ubah);
+        $('#uToko', m).addEventListener('change', ubah);
         ubah();
         if (baru) $('#uAcak', m).addEventListener('click', () => { $('#uSandi', m).value = acakSandi(); });
       },
@@ -3193,7 +3211,7 @@ async function hKeuangan(el) {
         const kepala = `<tr style="background:var(--panel-2)"><td>${esc(fmtTgl(j.tanggal))}</td><td><span class="mono">${esc(j.rujukan)}</span></td>
           <td>${pill(SUMBER_JURNAL, j.sumber)} ${esc(j.keterangan || j.baris[0].keterangan)}${j.dibuat_oleh ? ` <span class="muted small">oleh ${esc(j.dibuat_oleh)}</span>` : ''}
             ${j.batal ? `<div><span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(fmtWaktu(j.dibatalkan_at))} · ${esc(j.alasan_batal || '')}</span></div>` : ''}</td>
-          <td></td><td></td><td>${j.sumber === 'memorial' && !j.batal && isOwner() ? `<button class="btn sm danger" data-batal="${i}">Batalkan</button>` : ''}</td></tr>`;
+          <td></td><td></td><td>${j.sumber === 'memorial' && !j.batal && isOwnerKeuangan() ? `<button class="btn sm danger" data-batal="${i}">Batalkan</button>` : ''}</td></tr>`;
         return kepala + j.baris.map((b) => `<tr${gaya}><td></td><td></td><td style="padding-left:${Number(b.kredit) > 0 ? 34 : 18}px"><span class="mono muted">${esc(b.akun)}</span> ${esc(b.nama)}
             ${b.keterangan && b.keterangan !== (j.keterangan || '') && j.sumber !== 'pesanan' ? `<span class="muted small"> · ${esc(b.keterangan)}</span>` : ''}</td>
           <td class="num">${Number(b.debit) ? rp(b.debit) : ''}</td><td class="num">${Number(b.kredit) ? rp(b.kredit) : ''}</td><td></td></tr>`).join('');
@@ -3287,7 +3305,7 @@ async function hKeuangan(el) {
     const sa = await rpc('keuangan_saldo_awal', { p_kode_toko: f.toko });
     if (!masih()) return;
     const t = info();
-    const bolehUbah = isOwner();
+    const bolehUbah = isOwnerKeuangan();
     const dis = bolehUbah ? '' : 'disabled';
     const isian = Object.fromEntries(sa.baris.filter((b) => b.akun !== '3102').map((b) => [b.akun, b]));
     const akunNeraca = akunList.filter((a) => ['aset', 'liabilitas', 'ekuitas'].includes(a.jenis) && a.kode !== '3102' && (a.aktif || isian[a.kode]));
@@ -3368,7 +3386,7 @@ async function hKeuangan(el) {
   function kartuRekening(r, mulai) {
     const pilih = r.akun === f.rek;
     const nomor = r.nomor ? `rek. <span class="mono">${esc(r.nomor)}</span>` : '<span class="muted">nomor rekening terisi dari upload pertama</span>';
-    const ubahNomor = isOwner() ? ` <button class="btn ghost sm" data-nomor="${esc(r.akun)}">Ubah nomor</button>` : '';
+    const ubahNomor = isOwnerKeuangan() ? ` <button class="btn ghost sm" data-nomor="${esc(r.akun)}">Ubah nomor</button>` : '';
     let isi;
     if (!r.mutasi_terakhir) {
       isi = '<div class="muted small" style="margin-top:8px">Belum ada mutasi yang diupload.</div>';
@@ -3438,7 +3456,7 @@ async function hKeuangan(el) {
           <td>${esc(u.akun)} · ${esc(u.bank)}</td><td>${esc(u.nama_file)}</td><td style="white-space:nowrap">${esc(fmtTgl(u.dari))} – ${esc(fmtTgl(u.sampai))}</td>
           <td class="num">${num(u.baris_baru)} / ${num(u.jumlah_baris)}</td><td class="num">${rpSen(u.saldo_akhir)}</td>
           <td>${u.dibatalkan_at ? `<span class="pill bad">Dibatalkan</span> <span class="muted small">${esc(fmtWaktu(u.dibatalkan_at))} · ${esc(u.alasan_batal || '')}</span>`
-            : isOwner() ? `<button class="btn sm danger" data-batal-up="${i}">Batalkan</button>` : '<span class="pill ok">Aktif</span>'}</td></tr>`).join('')}
+            : isOwnerKeuangan() ? `<button class="btn sm danger" data-batal-up="${i}">Batalkan</button>` : '<span class="pill ok">Aktif</span>'}</td></tr>`).join('')}
         </tbody></table></div>` : '<div class="kosong">Belum ada mutasi yang diupload. Klik <b>Upload mutasi</b>.</div>'}`;
 
     const pilihRek = (d) => { if (d && d.dataset.rek !== f.rek) { f.rek = d.dataset.rek; $('#kuRek', el).value = f.rek; muat(); } };
@@ -3486,7 +3504,7 @@ async function hKeuangan(el) {
       isi: `<p style="margin-top:0"><b>${esc(fmtTgl(m.tanggal))}</b> · ${esc(m.keterangan)} · ${nilai}</p>
         <div class="form">
           <label class="f">Akun lawan<select id="baLawan">${opsiLawan(f.rek, { kasir: masukUang, otomatis: m.manual, kosong: 'Pilih akun…' })}</select></label>
-          <label class="row small" style="gap:6px"><input type="checkbox" id="baAturan"> Jadikan aturan: mutasi ${masukUang ? 'masuk' : 'keluar'} lain yang keterangannya</label>
+          <label class="row small${isKeuanganKantor() ? '' : ' hidden'}" style="gap:6px"><input type="checkbox" id="baAturan"> Jadikan aturan: mutasi ${masukUang ? 'masuk' : 'keluar'} lain yang keterangannya</label>
           <div class="row" id="baKotak" hidden><select id="baCocok" aria-label="Cara cocok"><option value="berisi">berisi</option><option value="sama">sama persis dengan</option></select>
             <input id="baKunci" value="${esc(tebakKunci(m.keterangan))}" style="min-width:260px" aria-label="Kata kunci"><span class="muted small" id="baJml"></span></div>
           <p class="muted small" style="margin:0">Pilih <b>1105 Pindah Dana Antar Rekening</b> untuk pindah uang antar rekening toko. Aturan dipakai juga untuk mutasi yang diupload nanti;
@@ -3620,7 +3638,7 @@ async function hKeuangan(el) {
       ${daftarA.map((a, i) => `<tr${a.aktif ? '' : ' style="opacity:.55"'}><td>${a.cocok === 'sama' ? 'sama persis' : 'berisi'} <b>${esc(a.kata_kunci)}</b>${a.aktif ? '' : ' <span class="pill">nonaktif</span>'}</td>
         <td>${esc(ARAH[a.arah] || 'Semua')}</td><td class="num">${a.jumlah_maks ? `≤ ${rpSen(a.jumlah_maks)}` : ''}</td>
         <td>${a.kasir ? '<span class="pill info">Dari kasir</span>' : `<span class="mono muted">${esc(a.lawan)}</span> ${esc(a.lawan_nama || '')}`}</td>
-        <td class="num">${num(a.urutan)}</td><td class="num">${num(a.dipakai)}</td><td><button class="btn sm" data-ubah="${i}">Ubah</button></td></tr>`).join('')}
+        <td class="num">${num(a.urutan)}</td><td class="num">${num(a.dipakai)}</td><td>${isKeuanganKantor() ? `<button class="btn sm" data-ubah="${i}">Ubah</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>`;
     let dlg = null;
     const segarkan = async () => {
@@ -3630,12 +3648,12 @@ async function hKeuangan(el) {
     dlg = modal({
       judul: 'Aturan akun mutasi bank', lebar: true,
       isi: `<p class="muted small" style="margin-top:0">Mutasi yang keterangannya cocok langsung diberi akun. Bila beberapa aturan cocok, yang urutannya paling kecil dipakai.
-          Aturan berlaku untuk semua toko; akun yang dipilih sendiri di daftar mutasi tidak diubah.</p>
+          Aturan berlaku untuk semua toko; akun yang dipilih sendiri di daftar mutasi tidak diubah.${isKeuanganKantor() ? '' : ' Aturan diubah oleh owner / admin kantor.'}</p>
         <div id="arIsi"><div class="kosong">Memuat…</div></div>`,
       aksi: [{ label: 'Pakai ulang aturan', onClick: async () => {
         const n = await rpc('keuangan_bank_terapkan_aturan', { p_kode_toko: f.toko });
         toast(`${num(n)} mutasi diperbarui.`); await segarkan();
-      } }, { label: 'Aturan baru', onClick: () => formAturan(null, segarkan) }, { label: 'Tutup', kelas: 'primary', onClick: ({ tutup }) => { tutup(); muat(); } }],
+      } }, ...(isKeuanganKantor() ? [{ label: 'Aturan baru', onClick: () => formAturan(null, segarkan) }] : []), { label: 'Tutup', kelas: 'primary', onClick: ({ tutup }) => { tutup(); muat(); } }],
       onBuka: (m) => {
         $('#arIsi', m).addEventListener('click', (e) => { const b = e.target.closest('[data-ubah]'); if (b) formAturan(daftarA[Number(b.dataset.ubah)], segarkan); });
       },
@@ -4152,7 +4170,7 @@ async function hKeuangan(el) {
       ['Dalam perjalanan', rp(akhir.perjalanan), 'faktur ada, barang belum diterima toko'],
       ['Belum ditagih', rp(akhir.belum_ditagih), 'barang sudah diterima, faktur belum ada'],
     ].map(([l, v, s]) => `<div class="card stat" style="margin:0"><div class="label">${l}</div><div class="nilai">${v}</div><div class="sub">${s}</div></div>`).join('');
-    const tombol = isOwner() ? `<button class="btn sm ${ps.hpp_otomatis ? '' : 'primary'}" id="psOtomatis">${ps.hpp_otomatis ? 'Matikan' : 'Nyalakan'} jurnal HPP otomatis</button>` : '';
+    const tombol = isOwnerKeuangan() ? `<button class="btn sm ${ps.hpp_otomatis ? '' : 'primary'}" id="psOtomatis">${ps.hpp_otomatis ? 'Matikan' : 'Nyalakan'} jurnal HPP otomatis</button>` : '';
     const status = ps.hpp_otomatis
       ? `<div class="alert ok" style="margin-bottom:12px">Jurnal HPP otomatis <b>menyala</b>: Persediaan di neraca dan HPP di laba rugi mengikuti hitungan ini. ${tombol}</div>`
       : `<div class="alert warn" style="margin-bottom:12px">Jurnal HPP otomatis <b>belum menyala</b>: angka di bawah hanya hitungan dan belum masuk neraca &amp; laba rugi.
@@ -4416,7 +4434,7 @@ function tampilApp() {
   $('#root').innerHTML = `<div class="app" id="app">
     <aside class="side" id="side"><div class="brand"><div class="brand-mark">MB</div><div><div class="brand-name">Mother Base</div><div class="brand-sub">Pusat data kantor</div></div></div>
       <nav class="nav" aria-label="Menu">${HALAMAN.filter(boleh).map((h) => `<a href="#${h.id}" data-h="${h.id}"><span class="ikon" aria-hidden="true">${h.ikon}</span>${esc(h.judul)}</a>`).join('')}</nav>
-      <div class="side-foot"><div><div class="akun-nama">${esc(p.nama)}</div><div class="muted small">${esc(LABEL_PERAN[p.peran] || p.peran)}${p.kode_toko ? ` · ${esc(p.kode_toko)}` : ''}</div></div>
+      <div class="side-foot"><div><div class="akun-nama">${esc(p.nama)}</div><div class="muted small">${esc(LABEL_PERAN[p.peran] || p.peran)}${p.kode_toko ? ` · ${esc([p.kode_toko, ...(p.toko_lain || [])].join(', '))}` : ''}</div></div>
         <div class="row"><button class="btn sm" id="btnTema">Tema</button><button class="btn sm" id="btnSandi">Kata sandi</button><button class="btn sm" id="btnKeluar">Keluar</button></div>
         ${CFG.mode === 'dev' ? '<div class="pill warn" title="Server dev lokal, bukan Supabase">Server dev</div>' : ''}</div></aside>
     <div style="min-width:0"><div class="topbar"><button class="btn sm" id="btnMenu" aria-label="Buka menu">☰</button><b>Mother Base</b></div>
