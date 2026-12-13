@@ -404,9 +404,10 @@ function grafikHarian(rows, p) {
 // ---------------------------------------------------------------- Penjualan
 async function hPenjualan(el) {
   let tab = S.tabPenjualan || 'produk';
-  el.innerHTML = `${head('Penjualan', 'Penjualan per produk, tren, analisa ABC, per kasir, per hari, dan pembatalan nota (per toko & per nota). Omzet sudah dikurangi pembatalan.', `${kontrolPeriode()}${pilihToko('pjToko')}${tombolTarik('pjTarik')}`)}
-    ${tabs('pjTab', [['produk', 'Per produk'], ['tren', 'Naik / turun'], ['abc', 'Analisa ABC'], ['kasir', 'Per kasir'], ['harian', 'Per hari'], ['batal', 'Pembatalan']], tab)}
+  el.innerHTML = `${head('Penjualan', 'Penjualan per produk, tren, analisa ABC, per kasir, per hari, semua nota, dan pembatalan nota (per toko & per nota). Omzet sudah dikurangi pembatalan.', `${kontrolPeriode()}${pilihToko('pjToko')}${tombolTarik('pjTarik')}`)}
+    ${tabs('pjTab', [['produk', 'Per produk'], ['tren', 'Naik / turun'], ['abc', 'Analisa ABC'], ['kasir', 'Per kasir'], ['harian', 'Per hari'], ['nota', 'Per nota'], ['batal', 'Pembatalan']], tab)}
     <div class="card"><div class="card-head"><h2 id="pjJudul"></h2><div class="row"><select id="pjUrut" aria-label="Urutkan"><option value="nilai">Urut nilai</option><option value="qty">Urut qty</option></select>
+    <input type="search" id="pjCari" class="hidden" placeholder="Cari no. nota / kode / nama barang" aria-label="Cari nota" style="min-width:240px">
     <button class="btn sm" id="pjCsv">Unduh CSV</button></div></div><div id="pjIsi"><div class="kosong">Memuat…</div></div></div>`;
   let kolom = []; let baris = [];
   pasangPeriode(el, muat);
@@ -414,15 +415,38 @@ async function hPenjualan(el) {
   $('#pjToko', el).addEventListener('change', muat);
   $('#pjTarik', el).addEventListener('click', (e) => tarikData($('#pjToko', el).value || null, () => muat(), e.currentTarget));
   $('#pjUrut', el).addEventListener('change', muat);
+  let tundaCari = null;
+  $('#pjCari', el).addEventListener('input', () => { clearTimeout(tundaCari); tundaCari = setTimeout(muat, 400); });
   $('#pjCsv', el).addEventListener('click', () => unduhCsv(`penjualan_${tab}_${periode().dari}_${periode().sampai}.csv`, kolom, baris));
 
   async function muat() {
     const p = periode();
     const toko = $('#pjToko', el).value || null;
     $('#pjUrut', el).classList.toggle('hidden', tab !== 'produk');
+    $('#pjCari', el).classList.toggle('hidden', tab !== 'nota');
     const isi = $('#pjIsi', el);
     isi.innerHTML = '<div class="kosong">Memuat…</div>';
     try {
+      if (tab === 'nota') {
+        const cari = $('#pjCari', el).value.trim();
+        $('#pjJudul', el).textContent = 'Semua nota kasir';
+        const nota = await rpc('laporan_nota', { p_dari: p.dari, p_sampai: p.sampai, p_kode_toko: toko, p_cari: cari || null, p_batas: BATAS_NOTA });
+        const tot = nota.reduce((a, r) => a + Number(r.total), 0);
+        isi.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:6px">
+            <div class="muted small" id="pjNotaRingkas">${num(nota.length)} nota${nota.length >= BATAS_NOTA ? ` (${num(BATAS_NOTA)} terbaru; persempit periode / toko untuk melihat semuanya)` : ''}
+              · total ${esc(rp(tot))}${cari ? ` · berisi "${esc(cari)}"` : ''} · klik nota untuk rincian barang</div>
+            <button class="btn sm" id="pjCsvBarisNota">Unduh rincian barang (CSV)</button></div>
+          <div id="pjNota">${tabel(KOLOM_NOTA, nota, { klik: true, kosong: cari ? 'Tidak ada nota yang cocok dengan pencarian.' : 'Tidak ada nota di periode ini.' })}</div>`;
+        onBaris($('#pjNota', isi), nota, detailNota);
+        $('#pjCsvBarisNota', isi).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+          if (!nota.length) { toast('Tidak ada nota untuk diunduh.', 'bad'); return; }
+          const rows = await barisNota(nota, toko);
+          unduhCsv(`rincian_nota_${toko || 'semua'}_${p.dari}_${p.sampai}.csv`, KOLOM_CSV_BARIS_NOTA, rows);
+        }));
+        kolom = KOLOM_CSV_NOTA;
+        baris = nota.map((r) => ({ ...r, waktu: fmtWaktu(r.waktu), status: teksStatusNota(r) }));
+        return;
+      }
       if (tab === 'produk') {
         $('#pjJudul', el).textContent = 'Penjualan per produk';
         baris = await rpc('laporan_penjualan_produk', { p_dari: p.dari, p_sampai: p.sampai, p_kode_toko: toko, p_urut: $('#pjUrut', el).value, p_batas: 500 });
@@ -530,6 +554,68 @@ async function detailBatal(b) {
         { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v) => num(v) }, { k: 'harga', judul: 'Harga', num: true, fmt: rp },
         { k: 'subtotal', judul: 'Subtotal', num: true, fmt: rp }], barang, { kosong: 'Rincian barang belum masuk.' })}
       <p class="muted small">Nota asal tidak dihapus. Pembatalan tercatat sebagai nota baru berisi barang minus, jadi omzet dan stok toko sudah terkoreksi.</p>`,
+    aksi: [{ label: 'Tutup', kelas: 'primary' }],
+  });
+}
+
+// ---------------------------------------------------------------- Semua nota (tab Per nota di Penjualan)
+const BATAS_NOTA = 2000;
+const teksStatusNota = (r) => (r.jenis === 'dibatalkan' ? `Dibatalkan (${r.no_terkait || '-'})` : r.jenis === 'pembatalan' ? `Pembatalan nota ${r.no_terkait || '-'}` : 'Sah');
+const KOLOM_NOTA = [
+  { k: 'waktu', judul: 'Waktu', fmt: (v) => esc(fmtWaktu(v)) },
+  { k: 'kode_toko', judul: 'Toko', fmt: (v) => `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>` },
+  { k: 'no_struk', judul: 'No. nota', fmt: (v) => `<span class="mono">${esc(v)}</span>` },
+  { k: 'kasir', judul: 'Kasir' },
+  { k: 'metode_bayar', judul: 'Bayar' },
+  { k: 'jumlah_barang', judul: 'Barang', num: true, fmt: (v) => num(v) },
+  { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v) => num(v) },
+  { k: 'total', judul: 'Total', num: true, fmt: rp },
+  { k: 'jenis', judul: 'Status', fmt: (v, r) => (v === 'dibatalkan' ? `<span class="pill bad">Dibatalkan</span> <span class="mono small">${esc(r.no_terkait || '')}</span>`
+    : v === 'pembatalan' ? `<span class="pill warn">Pembatalan</span> <span class="muted small">nota</span> <span class="mono small">${esc(r.no_terkait || '-')}</span>` : '') },
+];
+const KOLOM_CSV_NOTA = [{ k: 'waktu', judul: 'Waktu' }, { k: 'kode_toko', judul: 'Toko' }, { k: 'no_struk', judul: 'No. nota' }, { k: 'kasir', judul: 'Kasir' },
+  { k: 'metode_bayar', judul: 'Bayar' }, { k: 'jumlah_barang', judul: 'Barang' }, { k: 'qty', judul: 'Qty (Biji)' }, { k: 'total', judul: 'Total' },
+  { k: 'status', judul: 'Status' }, { k: 'alasan', judul: 'Alasan batal' }, { k: 'disetujui_oleh', judul: 'Batal disetujui oleh' }];
+const KOLOM_CSV_BARIS_NOTA = [{ k: 'waktu', judul: 'Waktu' }, { k: 'kode_toko', judul: 'Toko' }, { k: 'no_struk', judul: 'No. nota' }, { k: 'kasir', judul: 'Kasir' },
+  { k: 'metode_bayar', judul: 'Bayar' }, { k: 'baris_ke', judul: 'Baris' }, { k: 'sku', judul: 'SKU' }, { k: 'nama', judul: 'Nama' }, { k: 'qty', judul: 'Qty (Biji)' },
+  { k: 'harga', judul: 'Harga' }, { k: 'subtotal', judul: 'Subtotal' }, { k: 'status', judul: 'Status nota' }];
+
+// Rincian barang semua nota di daftar (urutan daftar), diambil per halaman dari tanggal nota tertua di daftar
+async function barisNota(nota, toko) {
+  const kunci = (r) => `${r.kode_toko}|${r.shift_uid}|${r.no_struk}`;
+  const urut = new Map(nota.map((n, i) => [kunci(n), i]));
+  const dari = nota.reduce((a, n) => (n.tanggal < a ? n.tanggal : a), nota[0].tanggal);
+  const sampai = nota.reduce((a, n) => (n.tanggal > a ? n.tanggal : a), nota[0].tanggal);
+  const rows = await ambilSemua(() => {
+    let qy = sb.from('penjualan').select('kode_toko,shift_uid,no_struk,baris_ke,sku,nama,qty,harga,subtotal').gte('tanggal', dari).lte('tanggal', sampai)
+      .order('kode_toko').order('shift_uid').order('no_struk').order('baris_ke');
+    if (toko) qy = qy.eq('kode_toko', toko);
+    return qy;
+  });
+  return rows.filter((r) => urut.has(kunci(r)))
+    .sort((a, b) => urut.get(kunci(a)) - urut.get(kunci(b)) || a.baris_ke - b.baris_ke)
+    .map((r) => {
+      const n = nota[urut.get(kunci(r))];
+      return { ...r, waktu: fmtWaktu(n.waktu), kasir: n.kasir, metode_bayar: n.metode_bayar, status: teksStatusNota(n) };
+    });
+}
+
+// Rincian satu nota: barang, harga, subtotal; status pembatalan
+async function detailNota(n) {
+  const rows = await q(sb.from('penjualan').select('baris_ke,sku,nama,qty,harga,subtotal').eq('kode_toko', n.kode_toko)
+    .eq('shift_uid', n.shift_uid).eq('no_struk', n.no_struk).order('baris_ke'));
+  const info = [['Toko', `${n.kode_toko} · ${namaToko(n.kode_toko)}`], ['Waktu', fmtWaktu(n.waktu)], ['Kasir', n.kasir || '-'], ['Bayar', n.metode_bayar || '-'],
+    ['Status', teksStatusNota(n)],
+    ...(n.jenis === 'dibatalkan' ? [['Dibatalkan', n.waktu_terkait ? fmtWaktu(n.waktu_terkait) : '-']] : []),
+    ...(n.jenis !== 'jual' ? [['Alasan batal', n.alasan || '-'], ['Disetujui oleh (PIN)', n.disetujui_oleh || '-']] : []),
+    ['Total', rp(n.total)]];
+  modal({
+    judul: `Nota ${n.no_struk}`, lebar: true,
+    isi: `<table class="tbl" style="margin-bottom:12px"><tbody>${info.map(([k, v]) => `<tr><td class="muted" style="width:180px">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
+      ${tabel([{ k: 'baris_ke', judul: '#', num: true }, { k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama' },
+        { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v) => num(v) }, { k: 'harga', judul: 'Harga', num: true, fmt: rp },
+        { k: 'subtotal', judul: 'Subtotal', num: true, fmt: rp }], rows, { kosong: 'Rincian barang belum masuk.' })}
+      ${n.jenis === 'pembatalan' ? '<p class="muted small">Nota pembatalan berisi barang minus: barang kembali ke stok dan omzet nota asal dikurangi.</p>' : ''}`,
     aksi: [{ label: 'Tutup', kelas: 'primary' }],
   });
 }
@@ -1107,6 +1193,7 @@ async function hLaporan(el) {
         <label class="row small" style="gap:6px">Sampai<input type="date" id="lmSampai" value="${esc(f.sampai)}"></label>
         <button class="btn sm" id="lmLihat">Lihat</button><button class="btn sm primary" id="lmUnduh">Unduh Excel</button></div>
       <div id="lmIsi" style="margin-top:12px"></div></div>
+    <div class="card" id="ksKartu" style="margin-top:14px"></div>
     ${isStafToko() ? '' : `<div class="card" id="loKartu" style="margin-top:14px"></div>
     <div class="card" id="lpKartu" style="margin-top:14px"></div>`}
     <div class="card" id="ptKartu" style="margin-top:14px"></div>
@@ -1116,6 +1203,7 @@ async function hLaporan(el) {
     kartuPenjualanTokoItem($('#lpKartu', el));
   }
   kartuStok($('#skKartu', el));
+  const kartuBarang = kartuStokBarang($('#ksKartu', el));
   kartuPenerimaan($('#ptKartu', el));
   kartuRetur($('#rbKartu', el));
   const isi = $('#lmIsi', el);
@@ -1139,7 +1227,9 @@ async function hLaporan(el) {
         ${esc(fmtTgl(f.dari))} s/d ${esc(fmtTgl(f.sampai))} · ${num(r.baris.length)} barang · stok per kiriman toko ${esc(r.stok_per ? fmtWaktu(r.stok_per) : '-')}</div>
       ${tabel(kolomM(r).map(([k, judul]) => ({ k, judul, num: ANGKA_MUTASI.includes(k),
         fmt: ANGKA_MUTASI.includes(k) ? (v) => num(v) : k === 'kode' ? (v) => `<span class="mono">${esc(v)}</span>` : undefined })),
-      [...r.baris, { kode: '', nama: 'Total', satuan: '', ...t }], { kosong: 'Tidak ada mutasi atau stok pada periode ini.' })}`;
+      [...r.baris, { kode: '', nama: 'Total', satuan: '', ...t }], { klik: true, kosong: 'Tidak ada mutasi atau stok pada periode ini.' })}
+      <div class="muted small" style="margin-top:6px">Klik barang untuk melihat kartu stoknya.</div>`;
+    onBaris(isi, r.baris, (b) => kartuBarang.buka({ toko: f.toko, sku: b.kode, zona: f.zona, dari: f.dari, sampai: f.sampai }));
   }));
 
   $('#lmUnduh', el).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
@@ -1162,6 +1252,107 @@ async function hLaporan(el) {
     if (!wb.SheetNames.length) { toast('Tidak ada data mutasi untuk periode ini.', 'bad'); return; }
     XLSX.writeFile(wb, `Mutasi_Item_${f.toko || 'Semua'}_${f.dari}_${f.sampai}.xlsx`);
   }));
+}
+
+// Kartu Stok: riwayat keluar-masuk satu barang per dokumen dengan saldo berjalan (saldo awal & akhir = Mutasi Item)
+const SUMBER_KARTU = { PENJUALAN: 'Penjualan kasir', KASIR: 'Barang keluar di kasir', PENERIMAAN: 'Penerimaan barang', BATAL_PENERIMAAN: 'Batal penerimaan',
+  MUTASI: 'Mutasi', BATAL_MUTASI: 'Batal mutasi', OPNAME: 'Selisih stok opname' };
+function keteranganKartu(b, semuaZona) {
+  const z = (k) => ZONA_TOKO[k] || k || '-';
+  const zona = semuaZona && b.zona ? ` · ${b.zona.split(',').map(z).join(', ')}` : '';
+  if (b.sumber === 'PENJUALAN') return String(b.referensi).startsWith('BTL-') ? `Pembatalan nota ${b.nota_asal || ''}`.trim() : 'Penjualan kasir';
+  if (b.sumber === 'KASIR') return `Barang keluar di kasir (${num(b.jumlah)} nota)`;
+  if (b.sumber === 'MUTASI' || b.sumber === 'BATAL_MUTASI') {
+    return `${SUMBER_KARTU[b.sumber]} ${z(b.dari)} → ${z(b.ke)}${b.alasan ? ` · ${b.alasan}` : ''}`;
+  }
+  if (b.sumber === 'PENERIMAAN' || b.sumber === 'BATAL_PENERIMAAN') return `${SUMBER_KARTU[b.sumber]}${b.supplier ? ` dari ${b.supplier}` : ''}${zona}`;
+  return `${SUMBER_KARTU[b.sumber] || b.sumber}${zona}`;
+}
+function kartuStokBarang(kartu) {
+  const f = S.kartuStok || (S.kartuStok = { toko: S.toko.length === 1 ? S.toko[0].kode : '', sku: '', zona: '', dari: `${hariIni().slice(0, 8)}01`, sampai: hariIni() });
+  kartu.innerHTML = `<div class="card-head"><div><h2>Kartu Stok</h2>
+      <div class="muted small">Riwayat keluar-masuk satu barang (Biji) per dokumen: nota kasir, pembatalan nota, penerimaan, mutasi antar gudang, selisih stok opname,
+      dengan saldo setelah tiap dokumen. Saldo awal & akhir sama dengan Mutasi Item.${isStafToko() ? ' Penjualan kasir dijumlah per hari.' : ''}</div></div></div>
+    <div class="row" style="flex-wrap:wrap">${pilihToko('ksToko', f.toko, false)}
+      <input id="ksSku" list="ksSkuList" placeholder="Kode / nama barang" aria-label="Barang" value="${esc(f.sku)}" style="min-width:220px" autocomplete="off">
+      <datalist id="ksSkuList"></datalist>
+      <select id="ksZona" aria-label="Gudang">${GUDANG_LAPORAN.map(([v, l]) => `<option value="${v}" ${v === f.zona ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <label class="row small" style="gap:6px">Dari<input type="date" id="ksDari" value="${esc(f.dari)}"></label>
+      <label class="row small" style="gap:6px">Sampai<input type="date" id="ksSampai" value="${esc(f.sampai)}"></label>
+      <button class="btn sm" id="ksLihat">Lihat</button><button class="btn sm primary" id="ksUnduh">Unduh Excel</button></div>
+    <div id="ksIsi" style="margin-top:12px"></div>`;
+  const isi = $('#ksIsi', kartu);
+  let tunda = null; let nomor = 0;
+  $('#ksSku', kartu).addEventListener('input', (e) => {
+    clearTimeout(tunda);
+    const kata = e.target.value.trim();
+    const toko = $('#ksToko', kartu).value;
+    if (kata.length < 2 || !toko) return;
+    tunda = setTimeout(async () => {
+      const n = ++nomor;
+      const pola = `%${kata.replace(/[%_]/g, ' ')}%`;
+      const cari = (kolom) => q(sb.from('produk_toko').select('sku,nama').eq('kode_toko', toko).ilike(kolom, pola).order('sku').limit(30)).catch(() => []);
+      const [perKode, perNama] = await Promise.all([cari('sku'), cari('nama')]);
+      const rows = [...new Map([...perKode, ...perNama].map((r) => [r.sku, r])).values()].slice(0, 30);
+      if (n !== nomor || !kartu.isConnected) return;
+      $('#ksSkuList', kartu).innerHTML = rows.map((r) => `<option value="${esc(r.sku)}">${esc(r.nama)}</option>`).join('');
+    }, 300);
+  });
+  function baca() {
+    Object.assign(f, { toko: $('#ksToko', kartu).value, sku: $('#ksSku', kartu).value.trim(), zona: $('#ksZona', kartu).value,
+      dari: $('#ksDari', kartu).value, sampai: $('#ksSampai', kartu).value });
+    if (!f.toko) throw new Error('Pilih toko dulu.');
+    if (!f.sku) throw new Error('Isi kode barang dulu (ketik kode / nama lalu pilih dari daftar).');
+    if (!f.dari || !f.sampai || f.sampai < f.dari) throw new Error('Periode tidak valid: tanggal Dari harus sebelum atau sama dengan Sampai.');
+  }
+  const ambil = () => rpc('kartu_stok', { p_kode_toko: f.toko, p_sku: f.sku, p_dari: f.dari, p_sampai: f.sampai, p_zona: f.zona || null });
+  const labelGudang = () => (GUDANG_LAPORAN.find(([v]) => v === f.zona) || GUDANG_LAPORAN[0])[1];
+  const KOLOM = [
+    { k: 'waktu', judul: 'Waktu', fmt: (v) => (v ? esc(fmtWaktu(v)) : '') },
+    { k: 'referensi', judul: 'Dokumen', fmt: (v, r) => (r.sumber === 'KASIR' ? '' : `<span class="mono">${esc(v || '')}</span>`) },
+    { k: 'ket', judul: 'Keterangan', fmt: (v, r) => (r.tebal ? `<b>${esc(v)}</b>` : esc(v)) },
+    { k: 'masuk', judul: 'Masuk', num: true, fmt: (v) => (Number(v) ? num(v) : '') },
+    { k: 'keluar', judul: 'Keluar', num: true, fmt: (v) => (Number(v) ? num(v) : '') },
+    { k: 'saldo', judul: 'Saldo', num: true, fmt: (v, r) => (r.tebal ? `<b>${num(v)}</b>` : num(v)) },
+  ];
+  async function tampil() {
+    isi.innerHTML = '<div class="kosong">Memuat…</div>';
+    try {
+      const r = await ambil();
+      f.sku = r.sku;
+      $('#ksSku', kartu).value = r.sku;
+      const semua = !f.zona;
+      const baris = [{ ket: `Saldo awal ${fmtTgl(f.dari)}`, saldo: r.saldo_awal, tebal: true },
+        ...r.baris.map((b) => ({ ...b, ket: keteranganKartu(b, semua) })),
+        { ket: `Saldo akhir ${fmtTgl(f.sampai)}`, masuk: r.masuk, keluar: r.keluar, saldo: r.saldo_akhir, tebal: true }];
+      isi.innerHTML = `<div class="muted small" id="ksRingkas" style="margin-bottom:8px"><b class="mono">${esc(r.sku)}</b> ${esc(r.nama || '')} ·
+          ${esc(f.toko)} · ${esc(namaToko(f.toko))} · ${esc(labelGudang())} · ${esc(fmtTgl(f.dari))} s/d ${esc(fmtTgl(f.sampai))} ·
+          ${num(r.baris.length)} dokumen · stok per kiriman toko ${esc(r.stok_per ? fmtWaktu(r.stok_per) : '-')}</div>
+        ${tabel(KOLOM, baris)}`;
+    } catch (e) { isi.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
+  }
+  $('#ksLihat', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => { baca(); await tampil(); }));
+  $('#ksUnduh', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    baca();
+    const r = await ambil();
+    const semua = !f.zona;
+    const aoa = [['Kartu Stok'], ['Toko', `${f.toko} · ${namaToko(f.toko)}`], ['Barang', `${r.sku} · ${r.nama || ''}`], ['Gudang', labelGudang()],
+      ['Periode', `${fmtTgl(f.dari)} s/d ${fmtTgl(f.sampai)}`], ['Stok per', r.stok_per ? `kiriman toko ${fmtWaktu(r.stok_per)}` : '-'], ['Satuan', 'Biji'], [],
+      ['Waktu', 'Dokumen', 'Keterangan', 'Masuk', 'Keluar', 'Saldo'],
+      ['', '', `Saldo awal ${fmtTgl(f.dari)}`, '', '', Number(r.saldo_awal)],
+      ...r.baris.map((b) => [fmtWaktu(b.waktu), b.sumber === 'KASIR' ? '' : b.referensi, keteranganKartu(b, semua), Number(b.masuk) || '', Number(b.keluar) || '', Number(b.saldo)]),
+      ['', '', `Saldo akhir ${fmtTgl(f.sampai)}`, Number(r.masuk), Number(r.keluar), Number(r.saldo_akhir)]];
+    unduhXlsxAoa(`Kartu_Stok_${f.toko}_${r.sku}_${f.dari}_${f.sampai}.xlsx`.replace(/[\\/:*?"<>|\s]+/g, '_'), [['Kartu Stok', aoa, [16, 22, 52, 10, 10, 10]]]);
+  }));
+  return {
+    buka(opsi) {
+      Object.assign(f, opsi);
+      $('#ksToko', kartu).value = f.toko; $('#ksSku', kartu).value = f.sku; $('#ksZona', kartu).value = f.zona;
+      $('#ksDari', kartu).value = f.dari; $('#ksSampai', kartu).value = f.sampai;
+      kartu.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return tampil();
+    },
+  };
 }
 
 // Penjualan per Toko per Item: SKU, Nama Barang, Total Terjual, lalu satu kolom per toko (urutan toko dari menu Toko)

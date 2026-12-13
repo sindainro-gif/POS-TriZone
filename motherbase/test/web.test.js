@@ -228,6 +228,58 @@ function pdfTeks(halaman) {
     await page.evaluate(() => { S.tabPenjualan = 'produk'; });
     ok('pembatalan nota di Penjualan: per toko (jumlah, nilai, % batal) & per nota, klik toko = filter, CSV per toko & per nota; menu Pembatalan Nota dihapus, #pembatalan diarahkan');
 
+    // Penjualan → Per nota: semua nota periode ini, status batal, cari, rincian, CSV rincian barang
+    await buka('penjualan');
+    await page.click('#pjTab [data-t="nota"]');
+    await page.waitForSelector('#pjNotaRingkas');
+    const perNota = await page.evaluate(() => periode());
+    const [{ n: jumlahNota, total: totalNota, baris: barisNotaDb }] = await db(`select count(distinct (kode_toko, shift_uid, no_struk))::int n, sum(subtotal)::bigint total, count(*)::int baris
+      from penjualan where tanggal between '${perNota.dari}' and '${perNota.sampai}'`);
+    assert.ok(jumlahNota > 3, String(jumlahNota));
+    assert.strictEqual((await page.$$('#pjNota tbody tr')).length, jumlahNota);
+    const ringNota = await page.textContent('#pjNotaRingkas');
+    assert.strictEqual(Number(ringNota.match(/^\s*([\d.]+) nota/)[1].replace(/\./g, '')), jumlahNota);
+    assert.strictEqual(Number(ringNota.match(/total Rp\s*([\d.]+)/)[1].replace(/\./g, '')), Number(totalNota));
+    const notaTeks = await page.$$eval('#pjNota tbody tr', (x) => x.map((tr) => tr.textContent));
+    assert.strictEqual(notaTeks.filter((t) => /Dibatalkan/.test(t)).length, 3, notaTeks.join('\n'));
+    assert.strictEqual(notaTeks.filter((t) => /Pembatalan/.test(t)).length, 3);
+    assert.deepStrictEqual(await page.$$eval('#pjNota thead th', (x) => x.map((th) => th.textContent.trim())),
+      ['Waktu', 'Toko', 'No. nota', 'Kasir', 'Bayar', 'Barang', 'Qty (Biji)', 'Total', 'Status']);
+    await shot('02f-penjualan-per-nota');
+    // Cari nomor BTL- → satu nota; klik = rincian barang
+    const noBtl = notaTeks.find((t) => /Pembatalan/.test(t)).match(/BTL-\d{8}-\d{4}/)[0];
+    await page.fill('#pjCari', noBtl.toLowerCase());
+    await page.waitForFunction(() => document.querySelectorAll('#pjNota tbody tr').length === 1);
+    await page.click('#pjNota tbody tr.klik');
+    await page.waitForSelector('.modal');
+    const rinciNota = await page.textContent('.modal');
+    assert.match(rinciNota, new RegExp(`Nota ${noBtl}`));
+    assert.match(rinciNota, /Status\s*Pembatalan nota INV-/);
+    assert.match(rinciNota, /Disetujui oleh \(PIN\)\s*Bu Sari/);
+    assert.match(rinciNota, /barang minus/);
+    await shot('02g-rincian-nota');
+    await page.click('.modal-kaki .btn.primary');
+    // Cari barang: semua nota yang berisi Toples
+    await page.fill('#pjCari', 'toples');
+    await page.waitForFunction(() => /berisi "toples"/.test(document.querySelector('#pjNotaRingkas')?.textContent || ''));
+    const [{ n: notaToples }] = await db(`select count(distinct (kode_toko, shift_uid, no_struk))::int n from penjualan
+      where tanggal between '${perNota.dari}' and '${perNota.sampai}' and nama ilike '%toples%'`);
+    assert.ok(notaToples > 0);
+    assert.strictEqual((await page.$$('#pjNota tbody tr')).length, notaToples);
+    await page.fill('#pjCari', '');
+    await page.waitForFunction((n) => document.querySelectorAll('#pjNota tbody tr').length === n, jumlahNota);
+    const [csvBaris] = await Promise.all([page.waitForEvent('download'), page.click('#pjCsvBarisNota')]);
+    const fBaris = path.join(OUT, csvBaris.suggestedFilename());
+    await csvBaris.saveAs(fBaris);
+    const barisCsv = fs.readFileSync(fBaris, 'utf8').trim().split(/\r?\n/);
+    assert.match(barisCsv[0], /Waktu;Toko;No\. nota;Kasir;Bayar;Baris;SKU;Nama;Qty \(Biji\);Harga;Subtotal;Status nota/);
+    assert.strictEqual(barisCsv.length - 1, barisNotaDb);
+    assert.ok(barisCsv.some((r) => /^.*;BTL-\d{8}-\d{4};.*;-\d/.test(r) && /Pembatalan nota INV-/.test(r)), 'baris minus nota pembatalan');
+    const [csvDaftar] = await Promise.all([page.waitForEvent('download'), page.click('#pjCsv')]);
+    assert.match(csvDaftar.suggestedFilename(), /^penjualan_nota_/);
+    await page.evaluate(() => { S.tabPenjualan = 'produk'; });
+    ok('penjualan per nota: semua nota & total periode ini, status dibatalkan / pembatalan, cari nomor & nama barang, rincian nota, CSV rincian barang = baris penjualan');
+
     // Pesanan pelanggan dari toko
     await buka('pesanan');
     await page.waitForFunction(() => document.querySelectorAll('#psIsi tbody tr').length === 2);
@@ -512,6 +564,49 @@ function pdfTeks(halaman) {
     assert.strictEqual(isiMutasi.length, barisMutasi.length - 1);
     assert.strictEqual(totalMutasi[7], isiMutasi.reduce((a, r) => a + r[7], 0));
     assert.ok(isiMutasi.every((r) => r[3] + r[4] - r[5] - r[6] === r[7]), 'Awal + Masuk − Penjualan − Barang Keluar = Akhir');
+
+    // Kartu Stok: klik barang di Mutasi Item → saldo awal / akhir sama, saldo berjalan per dokumen, Excel
+    await page.click('#lmIsi tr.klik:has-text("PLJ-001")');
+    await page.waitForFunction(() => /PLJ-001/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    assert.strictEqual(await page.$eval('#ksSku', (x) => x.value), 'PLJ-001');
+    assert.strictEqual(await page.$eval('#ksToko', (x) => x.value), 'TRP');
+    const barisKs = await page.$$eval('#ksIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    const angkaKs = (v) => Number(String(v).replace(/\./g, '').replace(',', '.') || 0);
+    assert.match(barisKs[0][2], /^Saldo awal/);
+    assert.strictEqual(angkaKs(barisKs[0][5]), angkaKs(emberMutasi[3]));
+    assert.match(barisKs[barisKs.length - 1][2], /^Saldo akhir/);
+    assert.strictEqual(barisKs[barisKs.length - 1][5], emberMutasi[7]);
+    let saldoKs = angkaKs(barisKs[0][5]);
+    for (const r of barisKs.slice(1, -1)) {
+      saldoKs += angkaKs(r[3]) - angkaKs(r[4]);
+      assert.strictEqual(angkaKs(r[5]), saldoKs, r.join('|'));
+    }
+    assert.ok(barisKs.some((r) => /^INV-/.test(r[1]) && r[2] === 'Penjualan kasir'), barisKs.map((r) => r.join('|')).join('\n'));
+    assert.ok(barisKs.length > 3);
+    await shot('03f1-laporan-kartu-stok');
+    const [xlsKs] = await Promise.all([page.waitForEvent('download'), page.click('#ksUnduh')]);
+    assert.match(xlsKs.suggestedFilename(), /^Kartu_Stok_TRP_PLJ-001_2000-01-01_\d{4}-\d\d-\d\d\.xlsx$/);
+    const aoaKs = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsKs.path()).Sheets['Kartu Stok'], { header: 1, defval: '' });
+    assert.strictEqual(aoaKs[0][0], 'Kartu Stok');
+    assert.deepStrictEqual(aoaKs[8], ['Waktu', 'Dokumen', 'Keterangan', 'Masuk', 'Keluar', 'Saldo']);
+    assert.strictEqual(aoaKs.length - 9, barisKs.length);
+    assert.strictEqual(aoaKs[aoaKs.length - 1][5], angkaKs(emberMutasi[7]));
+    // Satu gudang: Display Toko saja; barang tidak dikenal ditolak
+    await page.selectOption('#ksZona', 'floor');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /Display Toko/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    await page.fill('#ksSku', 'TIDAK-ADA-123');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /tidak ada di daftar barang/.test(document.querySelector('#ksIsi')?.textContent || ''));
+    // Ketik nama → pilihan barang toko
+    await page.fill('#ksSku', 'Toples');
+    await page.waitForFunction(() => [...document.querySelectorAll('#ksSkuList option')].some((o) => o.value === 'PLJ-004'));
+    await page.fill('#ksSku', 'PLJ-004');
+    await page.selectOption('#ksZona', '');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /PLJ-004/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    assert.ok((await page.$$eval('#ksIsi tbody tr', (x) => x.map((tr) => tr.textContent))).some((t) => /Pembatalan nota INV-/.test(t)), 'pembatalan nota di kartu stok');
+    ok('laporan: Kartu Stok dari klik Mutasi Item (saldo awal & akhir sama, saldo berjalan per dokumen, nota & pembatalan), satu gudang, cari barang, Excel');
     assert.ok(isiMutasi.some((r) => r[5] > 0), 'ada penjualan');
     await page.selectOption('#lmToko', '');
     const [xlsSemua] = await Promise.all([page.waitForEvent('download'), page.click('#lmUnduh')]);
@@ -1650,7 +1745,7 @@ function pdfTeks(halaman) {
     await tunggu(600);
     await page.click('.nav a[data-h="laporan"]');
     await page.waitForSelector('#rbKartu');
-    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())), ['Stok', 'Mutasi Item', 'Penerimaan Barang', 'Retur Barang']);
+    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())), ['Stok', 'Mutasi Item', 'Kartu Stok', 'Penerimaan Barang', 'Retur Barang']);
     assert.deepStrictEqual((await page.$$eval('#skToko option', (o) => o.map((x) => x.value))).filter(Boolean), ['TRP'], 'staf toko: hanya tokonya');
     assert.strictEqual(await page.$eval('#skToko', (x) => x.value), 'TRP');
     await page.click('#skLihat');
@@ -1665,6 +1760,12 @@ function pdfTeks(halaman) {
     const aoaStaf = XLSX.utils.sheet_to_json(XLSX.readFile(await xlsStaf.path()).Sheets.TRP, { header: 1, defval: '' });
     assert.deepStrictEqual(aoaStaf[6], ['Kode Item', 'Nama Item', 'Satuan', 'Awal', 'Masuk', 'Barang Keluar', 'Akhir']);
     assert.ok(aoaStaf.slice(7, -1).every((r) => r[3] + r[4] - r[5] === r[6]), 'Awal + Masuk − Barang Keluar = Akhir');
+    await page.click('#lmIsi tr.klik:has-text("PLJ-001")');
+    await page.waitForFunction(() => /PLJ-001/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    const ksStaf = await page.$$eval('#ksIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.ok(ksStaf.some((r) => /^Barang keluar di kasir \(\d+ nota\)$/.test(r[2]) && r[1] === ''), ksStaf.map((r) => r.join('|')).join('\n'));
+    assert.ok(!ksStaf.some((r) => /INV-|BTL-/.test(r.join('|'))), 'staf toko: tanpa nomor nota');
+    assert.strictEqual(ksStaf[ksStaf.length - 1][5], barisKs[barisKs.length - 1][5]);
     await page.click('#ptLihat');
     await page.waitForSelector('#ptRingkas');
     await page.click('#rbLihat');
@@ -1672,10 +1773,10 @@ function pdfTeks(halaman) {
     assert.ok((await page.$$eval('#ptIsi tbody tr td:nth-child(2), #rbIsi tbody tr td:nth-child(2)', (x) => x.map((e) => e.textContent.trim()).filter(Boolean)))
       .every((t) => /^TRP/.test(t)), 'hanya Tropodo');
     await shot('12-staf-toko-laporan');
-    ok('staf toko: menu hanya Stok & Barang dan Laporan, halaman lain dialihkan, Mutasi Item tanpa kolom Penjualan (layar & Excel), Penerimaan & Retur hanya tokonya');
+    ok('staf toko: menu hanya Stok & Barang dan Laporan, halaman lain dialihkan, Mutasi Item tanpa kolom Penjualan (layar & Excel), Kartu Stok tanpa nomor nota, Penerimaan & Retur hanya tokonya');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
-    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k));
+    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k) && !/TIDAK-ADA-123 tidak ada di daftar barang/.test(k));
     assert.deepStrictEqual(nyata, [], `error di konsol browser:\n${nyata.join('\n')}`);
     ok('tidak ada error JavaScript di konsol browser');
     console.log(`\n${lulus} uji browser lulus · tangkapan layar: ${OUT}`);
