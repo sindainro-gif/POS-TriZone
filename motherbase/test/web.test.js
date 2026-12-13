@@ -1003,6 +1003,41 @@ function pdfTeks(halaman) {
     await shot('06-master-barang');
     ok('master barang: satuan masuk pilihan Coly / Biji (Biji → isi 1 dikunci), ubah harga jual, markup 7% (owner)');
 
+    // Tambah barang: Merk & Kategori dropdown dari daftar yang sudah ada, plus "baru…" (huruf besar/kecil beda = yang sudah ada)
+    const [{ m: merkAda, k: katAda }] = await db("select (select min(merk) from produk_toko where nullif(btrim(merk), '') is not null and merk <> '-') as m, (select min(kategori) from produk_toko where nullif(btrim(kategori), '') is not null) as k");
+    await page.click('#brTambah');
+    await page.waitForSelector('#fMerk');
+    const opsiMerk = await page.$$eval('#fMerk option', (o) => o.map((x) => x.value));
+    const opsiKat = await page.$$eval('#fKat option', (o) => o.map((x) => x.value));
+    assert.ok(opsiMerk.includes(merkAda) && opsiMerk.at(-1) === '__baru' && opsiMerk[0] === '', opsiMerk.join(','));
+    assert.ok(opsiKat.includes(katAda) && opsiKat.at(-1) === '__baru', opsiKat.join(','));
+    assert.strictEqual(await page.$eval('#fMerkBaru', (e) => e.classList.contains('hidden')), true);
+    await page.fill('#fSku', 'UJI-DROP-1');
+    await page.fill('#fBarcode', '8990000000991');
+    await page.fill('#fNama', 'Barang uji dropdown');
+    await page.selectOption('#fKat', katAda);
+    await page.selectOption('#fMerk', '__baru');
+    assert.strictEqual(await page.$eval('#fMerkBaru', (e) => e.classList.contains('hidden')), false);
+    await page.fill('#fMerkBaru', '  Merk   Uji Baru ');
+    await page.fill('#fHarga', '10000');
+    await shot('06b-tambah-barang-dropdown');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select merk, kategori from produk where sku = 'UJI-DROP-1'", ['Merk Uji Baru', katAda]);
+    await tunggu(400);
+    await page.click('#brTambah');
+    await page.waitForSelector('#fMerk');
+    await page.fill('#fSku', 'UJI-DROP-2');
+    await page.fill('#fBarcode', '8990000000992');
+    await page.fill('#fNama', 'Barang uji dropdown 2');
+    await page.selectOption('#fMerk', merkAda);
+    await page.selectOption('#fKat', '__baru');
+    await page.fill('#fKatBaru', katAda.toLowerCase());
+    await page.fill('#fHarga', '10000');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select merk, kategori from produk where sku = 'UJI-DROP-2'", [merkAda, katAda]);
+    await db("delete from produk where sku in ('UJI-DROP-1', 'UJI-DROP-2')");
+    ok('tambah barang: Merk & Kategori pilihan dropdown dari daftar yang ada, merk / kategori baru lewat "baru…", ketikan beda huruf besar/kecil memakai yang sudah ada');
+
     // Harga HOUSEWARE per toko: owner mengisi dua toko, ringkasan muncul, dikosongkan = kembali harga master
     await page.click('#brHargaToko');
     await page.waitForSelector('.htHarga[data-kode="PAM"]');

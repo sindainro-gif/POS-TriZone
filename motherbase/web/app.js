@@ -2250,6 +2250,8 @@ async function hBarang(el, { dalamTab = false } = {}) {
     q(sb.from('harga_kategori_toko').select('kode_toko,kategori,harga').not('harga', 'is', null)).catch(() => []),
     q(sb.from('toko').select('kode,nama,aktif,urutan').order('urutan').order('kode')).catch(() => S.toko)]);
   let rows = [];
+  // Pilihan Merk & Kategori di form barang: dari daftar barang semua toko + master yang sedang tampil
+  const pilihanAda = rpc('pilihan_filter_stok', { p_kode_toko: null }).catch(() => ({ kategori: [], merk: [] }));
 
   async function muat() {
     const cari = $('#brCari', el).value.trim();
@@ -2266,20 +2268,37 @@ async function hBarang(el, { dalamTab = false } = {}) {
       { k: 'harga_jual_konsumen', judul: 'Harga jual', num: true, fmt: rp }, { k: 'satuan_masuk', judul: 'Satuan masuk', fmt: (v, r) => (v === 'Biji' ? 'Biji' : `1 Coly = ${num(r.rasio_isi)} Biji`) },
       { k: 'harga_beli_dasar', judul: 'Harga beli', num: true, fmt: (v, r) => (v === null || v === undefined ? '<span class="muted">-</span>' : `${rp(v)} <span class="muted small">${r.sumber === 'PRICELIST' ? 'pricelist' : 'beli'}</span>`) },
       { k: 'harga_jual_ke_toko', judul: 'Harga ke toko', num: true, fmt: rp }], rows, { klik: true, kosong: 'Belum ada barang. Isi dari daftar barang salah satu toko atau tambah manual.' });
-    onBaris(box, rows, formBarang);
+    onBaris(box, rows, (b) => formBarang(b).catch((e) => toast(pesanError(e), 'bad')));
   }
 
-  function formBarang(p) {
+  async function formBarang(p) {
     const baru = !p;
     p = p || { aktif: true, satuan_masuk: 'Coly', rasio_isi: 1 };
     const biji = p.satuan_masuk === 'Biji';
+    const ada = await pilihanAda;
+    const daftar = (k, dariToko) => [...new Set([...(dariToko || []), ...rows.map((r) => r[k]), p[k]]
+      .map((x) => String(x || '').trim()).filter((x) => x && x !== '-'))].sort((a, b) => a.localeCompare(b, 'id'));
+    const opsiMerk = daftar('merk', ada.merk);
+    const opsiKat = daftar('kategori', ada.kategori);
+    // Dropdown pilihan + "baru…" (kotak isian muncul bila dipilih)
+    const pilihan = (id, label, opsi, nilai) => `<label class="f">${label}<select id="${id}"><option value="">— pilih ${label.toLowerCase()} —</option>
+      ${opsi.map((o) => `<option value="${esc(o)}" ${o === String(nilai || '').trim() ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+      <option value="__baru">+ ${label} baru…</option></select>
+      <input id="${id}Baru" class="hidden" placeholder="Tulis ${label.toLowerCase()} baru" style="margin-top:6px"></label>`;
+    const ambilPilihan = (m, id, opsi) => {
+      const v = $(`#${id}`, m).value;
+      if (v !== '__baru') return v || null;
+      const baruV = $(`#${id}Baru`, m).value.trim().replace(/\s+/g, ' ');
+      if (!baruV) return null;
+      return opsi.find((o) => o.toLowerCase() === baruV.toLowerCase()) || baruV;   // sudah ada (beda huruf besar/kecil) → pakai yang ada
+    };
     modal({
       judul: baru ? 'Tambah barang' : `Ubah ${p.sku}`,
       isi: `<form class="form" id="fBr" onsubmit="return false">
         <div class="grid g2"><label class="f">SKU<input id="fSku" value="${esc(p.sku || '')}" ${baru ? '' : 'readonly'} required></label>
           <label class="f">Barcode<input id="fBarcode" value="${esc(p.barcode || '')}" required></label></div>
         <label class="f">Nama barang<input id="fNama" value="${esc(p.nama || '')}" required></label>
-        <div class="grid g2"><label class="f">Merk<input id="fMerk" value="${esc(p.merk || '')}"></label><label class="f">Kategori<input id="fKat" value="${esc(p.kategori || '')}"></label></div>
+        <div class="grid g2" style="align-items:start">${pilihan('fMerk', 'Merk', opsiMerk, p.merk)}${pilihan('fKat', 'Kategori', opsiKat, p.kategori)}</div>
         <div class="grid g2"><label class="f">Harga jual di toko (Rp)<input id="fHarga" type="number" min="0" step="100" value="${esc(p.harga_jual_konsumen ?? '')}" required>${(() => {
           const khusus = ringkasHargaToko(hargaToko.filter((h) => h.kategori === String(p.kategori || '').trim().toUpperCase()), tokoUrut);
           return khusus.length ? `<span class="muted small">Harga per toko: ${esc(khusus.join('; '))}</span>` : '';
@@ -2289,14 +2308,23 @@ async function hBarang(el, { dalamTab = false } = {}) {
             <option value="Coly" ${biji ? '' : 'selected'}>Coly</option><option value="Biji" ${biji ? 'selected' : ''}>Biji</option></select></label>
           <label class="f">Isi 1 Coly (Biji)<input id="fRasio" type="number" min="1" value="${esc(biji ? 1 : p.rasio_isi || 1)}" ${biji ? 'disabled' : ''}></label></div>
         <p class="muted small" style="margin:0"><b>Isi 1 Coly</b> harus sama dengan isi 1 Coly di Accurate: dipakai untuk mencocokkan surat jalan dan untuk membulatkan usulan beli.</p></form>`,
-      onBuka: (m) => $('#fSatuan', m).addEventListener('change', (e) => {
-        const r = $('#fRasio', m);
-        r.disabled = e.target.value === 'Biji';
-        if (r.disabled) r.value = 1;
-      }),
+      onBuka: (m) => {
+        $('#fSatuan', m).addEventListener('change', (e) => {
+          const r = $('#fRasio', m);
+          r.disabled = e.target.value === 'Biji';
+          if (r.disabled) r.value = 1;
+        });
+        for (const id of ['fMerk', 'fKat']) {
+          $(`#${id}`, m).addEventListener('change', (e) => {
+            const inp = $(`#${id}Baru`, m);
+            inp.classList.toggle('hidden', e.target.value !== '__baru');
+            if (e.target.value === '__baru') inp.focus();
+          });
+        }
+      },
       aksi: [{ label: 'Batal' }, { label: 'Simpan', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
         const v = (id) => $(id, m).value.trim();
-        const data = { nama: v('#fNama'), barcode: v('#fBarcode') || null, merk: v('#fMerk') || null, kategori: v('#fKat') || null,
+        const data = { nama: v('#fNama'), barcode: v('#fBarcode') || null, merk: ambilPilihan(m, 'fMerk', opsiMerk), kategori: ambilPilihan(m, 'fKat', opsiKat),
           harga_jual_konsumen: v('#fHarga') === '' ? null : Number(v('#fHarga')),
           satuan_masuk: v('#fSatuan'), rasio_isi: v('#fSatuan') === 'Biji' ? 1 : Number(v('#fRasio')) || 1, aktif: v('#fAktif') === '1' };
         if (!data.nama || (baru && !v('#fSku'))) throw new Error('SKU dan nama wajib diisi.');
@@ -2307,7 +2335,7 @@ async function hBarang(el, { dalamTab = false } = {}) {
     });
   }
 
-  $('#brTambah', el).addEventListener('click', () => formBarang(null));
+  $('#brTambah', el).addEventListener('click', () => formBarang(null).catch((e) => toast(pesanError(e), 'bad')));
   $('#brImport', el).addEventListener('click', () => importExcel(() => muat()));
   $('#brCari', el).addEventListener('input', () => { clearTimeout(S.tCari); S.tCari = setTimeout(() => muat().catch((e) => toast(pesanError(e), 'bad')), 250); });
   $('#brIsi', el).addEventListener('click', () => modal({
