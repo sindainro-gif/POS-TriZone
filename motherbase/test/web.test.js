@@ -680,6 +680,74 @@ function pdfTeks(halaman) {
     assert.strictEqual(await page.$eval('#ksToko', (x) => x.value), 'TRP');
     assert.match(await page.$eval('#ksIsi tbody tr:first-child', (x) => x.textContent), /Saldo awal/);
     ok('laporan: Mutasi per Barang semua toko (ringkasan per toko, Awal + Penerimaan − Penjualan + Mutasi + Opname = Akhir, total, akhir = kartu stok toko; kartu stok gabungan semua toko per dokumen dengan saldo toko & saldo semua toko), cari barang semua toko, klik toko → rincian, Excel ringkasan + semua toko + lembar per toko');
+
+    // Beberapa kode barang (dipisah koma), satu toko: ringkasan per barang, kode tak dikenal dilewati, klik barang → kartu stoknya
+    await page.fill('#ksSku', 'plj-004, PLJ-001; TIDAK-ADA-9, plj-004');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /2 barang/.test(document.querySelector('#ksRingkasBanyak')?.textContent || ''));
+    assert.match(await page.$eval('#ksRingkasBanyak', (x) => x.textContent), /TRP · Tropodo/);
+    assert.strictEqual(await page.$eval('#ksSku', (x) => x.value), 'PLJ-004, PLJ-001, TIDAK-ADA-9');
+    assert.match(await page.$eval('#ksTakAda', (x) => x.textContent), /TIDAK-ADA-9/);
+    assert.deepStrictEqual(await page.$$eval('#ksPerBarang thead th', (x) => x.map((th) => th.textContent.trim())),
+      ['Kode', 'Nama Barang', 'Awal', 'Penerimaan', 'Penjualan', 'Mutasi / retur', 'Selisih opname', 'Akhir', 'Dokumen']);
+    const barisBb = await page.$$eval('#ksPerBarang tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.deepStrictEqual(barisBb.map((r) => r[0]), ['PLJ-004', 'PLJ-001', 'Total']);
+    const rumusBb = (r) => angkaKs(r[2]) + angkaKs(r[3]) - angkaKs(r[4]) + angkaKs(r[5].replace('+', '')) + angkaKs(r[6].replace('+', ''));
+    for (const r of barisBb) assert.strictEqual(rumusBb(r), angkaKs(r[7]), r.join('|'));
+    assert.strictEqual(angkaKs(barisBb[0][7]), akhirTrp004);
+    assert.strictEqual(barisBb[1][7], emberMutasi[7], 'akhir PLJ-001 = Mutasi Item');
+    assert.strictEqual(angkaKs(barisBb[2][7]), angkaKs(barisBb[0][7]) + angkaKs(barisBb[1][7]));
+    assert.strictEqual(await page.$eval('#ksDetail', (x) => x.textContent.trim()), '');
+    await page.click('#ksPerBarang tr.klik:has-text("PLJ-001")');
+    await page.waitForFunction(() => /PLJ-001/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    assert.match(await page.$eval('#ksDetail h3', (x) => x.textContent), /Kartu stok PLJ-001 Ember/);
+    assert.match(await page.$eval('#ksDetail tbody tr:first-child', (x) => x.textContent), /Saldo awal/);
+    assert.strictEqual(await page.$$eval('#ksPerBarang tbody tr', (x) => x.length), 3, 'ringkasan tetap tampil');
+    const [xlsBb] = await Promise.all([page.waitForEvent('download'), page.click('#ksUnduh')]);
+    assert.match(xlsBb.suggestedFilename(), /^Mutasi_Barang_TRP_2_barang_2000-01-01_\d{4}-\d\d-\d\d\.xlsx$/);
+    const wbBb = XLSX.readFile(await xlsBb.path());
+    assert.deepStrictEqual(wbBb.SheetNames, ['Ringkasan', 'PLJ-004', 'PLJ-001']);
+    const aoaBb = XLSX.utils.sheet_to_json(wbBb.Sheets.Ringkasan, { header: 1, defval: '' });
+    assert.deepStrictEqual(aoaBb[6].slice(0, 3), ['Kode', 'Nama Barang', 'Awal']);
+    assert.deepStrictEqual([aoaBb[7][0], aoaBb[8][0], aoaBb[9][0]], ['PLJ-004', 'PLJ-001', 'Total']);
+    assert.strictEqual(aoaBb[9][7], angkaKs(barisBb[2][7]));
+    assert.match(aoaBb[aoaBb.length - 1].join('|'), /TIDAK-ADA-9/);
+    assert.strictEqual(XLSX.utils.sheet_to_json(wbBb.Sheets['PLJ-001'], { header: 1, defval: '' })[0][0], 'Kartu Stok');
+    // Beberapa barang, semua toko: angka = jumlah semua toko; klik barang → per toko + kartu stok gabungan; klik toko → toko itu, barang tetap terbuka
+    await page.selectOption('#ksToko', '');
+    await page.fill('#ksSku', 'PLJ-004, PLJ-001');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /2 barang · Semua toko/.test(document.querySelector('#ksRingkasBanyak')?.textContent || ''));
+    const barisBs = await page.$$eval('#ksPerBarang tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    assert.strictEqual(angkaKs(barisBs[0][7]), angkaKs(totalSt[6]), 'PLJ-004 semua toko = total ringkasan per toko');
+    assert.strictEqual(angkaKs(barisBs[0][8]), angkaKs(totalSt[7]));
+    for (const r of barisBs) assert.strictEqual(rumusBb(r), angkaKs(r[7]), r.join('|'));
+    await page.click('#ksPerBarang tr.klik:has-text("PLJ-004")');
+    await page.waitForFunction(() => /PLJ-004/.test(document.querySelector('#ksRingkas')?.textContent || '') && document.querySelector('#ksDetail #ksRinci'));
+    assert.strictEqual(await page.$$eval('#ksDetail #ksPerToko tbody tr', (x) => x.length), barisSt.length);
+    await shot('03f3-laporan-mutasi-beberapa-barang');
+    const [xlsBs] = await Promise.all([page.waitForEvent('download'), page.click('#ksUnduh')]);
+    assert.match(xlsBs.suggestedFilename(), /^Mutasi_Barang_Semua_2_barang_/);
+    const wbBs = XLSX.readFile(await xlsBs.path());
+    assert.deepStrictEqual(wbBs.SheetNames, ['Ringkasan', 'Per Toko', 'PLJ-004', 'PLJ-001']);
+    const aoaPt = XLSX.utils.sheet_to_json(wbBs.Sheets['Per Toko'], { header: 1, defval: '' });
+    assert.deepStrictEqual(aoaPt[6].slice(0, 5), ['Kode', 'Nama Barang', 'Toko', 'Nama Toko', 'Awal']);
+    assert.strictEqual(aoaPt.slice(7).filter((r) => r[0] === 'PLJ-004').reduce((a, r) => a + r[9], 0), angkaKs(totalSt[6]));
+    assert.strictEqual(XLSX.utils.sheet_to_json(wbBs.Sheets['PLJ-004'], { header: 1, defval: '' })[0][0], 'Kartu Stok Semua Toko');
+    await page.click('#ksDetail #ksPerToko tr.klik:has-text("TRP")');
+    await page.waitForFunction(() => /2 barang · TRP/.test(document.querySelector('#ksRingkasBanyak')?.textContent || '') && /PLJ-004/.test(document.querySelector('#ksRingkas')?.textContent || ''));
+    assert.strictEqual(await page.$eval('#ksToko', (x) => x.value), 'TRP');
+    assert.match(await page.$eval('#ksDetail tbody tr:first-child', (x) => x.textContent), /Saldo awal/);
+    // Ketik nama untuk kode kedua → pilihan mempertahankan kode pertama; terlalu banyak kode ditolak
+    await page.fill('#ksSku', 'PLJ-001, Toples');
+    await page.waitForFunction(() => [...document.querySelectorAll('#ksSkuList option')].some((o) => o.value === 'PLJ-001, PLJ-004'));
+    await page.fill('#ksSku', Array.from({ length: 31 }, (_, i) => `X-${i}`).join(','));
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => /Maksimal 30 kode barang/.test(t.textContent)));
+    await page.fill('#ksSku', 'SALAH-1, SALAH-2');
+    await page.click('#ksLihat');
+    await page.waitForFunction(() => /Tidak ada kode yang dikenal \(SALAH-1, SALAH-2\)/.test(document.querySelector('#ksIsi')?.textContent || ''));
+    ok('laporan: Mutasi per Barang beberapa kode (ringkasan per barang satu toko & semua toko, rumus & total, kode dobel / tak dikenal, klik barang → kartu stok, klik toko → toko itu dengan barang tetap terbuka, cari kode kedua, batas 30 kode, Excel ringkasan + per toko + lembar per barang)');
     assert.ok(isiMutasi.some((r) => r[5] > 0), 'ada penjualan');
     await page.selectOption('#lmToko', '');
     const [xlsSemua] = await Promise.all([page.waitForEvent('download'), page.click('#lmUnduh')]);
@@ -1961,7 +2029,7 @@ function pdfTeks(halaman) {
     ok('pemilik toko + keuangan: owner memberi toko utama + toko lain (centang, cabut, kembalikan), menu toko + Keuangan, data dua tokonya, Keuangan dua toko dengan saldo awal & pengaturan bisa diubah, aturan bank semua toko tidak bisa diubah, halaman kantor dialihkan');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
-    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k) && !/TIDAK-ADA-123 tidak ada di daftar barang/.test(k));
+    const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k) && !/(TIDAK-ADA-123|TIDAK-ADA-9|SALAH-[12]) tidak ada di daftar barang/.test(k));
     assert.deepStrictEqual(nyata, [], `error di konsol browser:\n${nyata.join('\n')}`);
     ok('tidak ada error JavaScript di konsol browser');
     console.log(`\n${lulus} uji browser lulus · tangkapan layar: ${OUT}`);
