@@ -1273,7 +1273,8 @@ async function hLaporan(el) {
   }));
 }
 
-// Kartu Stok: riwayat keluar-masuk satu barang per dokumen dengan saldo berjalan (saldo awal & akhir = Mutasi Item)
+// Mutasi per Barang (Kartu Stok): satu toko = riwayat keluar-masuk satu barang per dokumen dengan saldo berjalan (saldo awal &
+// akhir = Mutasi Item); Semua toko = ringkasan barang itu per toko (kartu_stok dipanggil per toko), klik toko = rinciannya.
 const SUMBER_KARTU = { PENJUALAN: 'Penjualan kasir', KASIR: 'Barang keluar di kasir', PENERIMAAN: 'Penerimaan barang', BATAL_PENERIMAAN: 'Batal penerimaan',
   MUTASI: 'Mutasi', BATAL_MUTASI: 'Batal mutasi', OPNAME: 'Selisih stok opname' };
 function keteranganKartu(b, semuaZona) {
@@ -1287,12 +1288,25 @@ function keteranganKartu(b, semuaZona) {
   if (b.sumber === 'PENERIMAAN' || b.sumber === 'BATAL_PENERIMAAN') return `${SUMBER_KARTU[b.sumber]}${b.supplier ? ` dari ${b.supplier}` : ''}${zona}`;
   return `${SUMBER_KARTU[b.sumber] || b.sumber}${zona}`;
 }
+// Ringkasan satu kartu stok: awal + terima − jual + mutasi + opname = akhir (jual = kasir netto + terjual di Shopee)
+function ringkasKartu(r) {
+  const x = { awal: Number(r.saldo_awal) || 0, terima: 0, jual: 0, mutasi: 0, opname: 0, akhir: Number(r.saldo_akhir) || 0, dok: (r.baris || []).length };
+  for (const b of r.baris || []) {
+    const n = (Number(b.masuk) || 0) - (Number(b.keluar) || 0);
+    if (b.sumber === 'PENJUALAN' || b.sumber === 'KASIR' || ((b.sumber === 'MUTASI' || b.sumber === 'BATAL_MUTASI') && b.ke === 'shopee_sold')) x.jual -= n;
+    else if (b.sumber === 'PENERIMAAN' || b.sumber === 'BATAL_PENERIMAAN') x.terima += n;
+    else if (b.sumber === 'OPNAME') x.opname += n;
+    else x.mutasi += n;
+  }
+  return x;
+}
 function kartuStokBarang(kartu) {
   const f = S.kartuStok || (S.kartuStok = { toko: S.toko.length === 1 ? S.toko[0].kode : '', sku: '', zona: '', dari: `${hariIni().slice(0, 8)}01`, sampai: hariIni() });
-  kartu.innerHTML = `<div class="card-head"><div><h2>Kartu Stok</h2>
-      <div class="muted small">Riwayat keluar-masuk satu barang (Biji) per dokumen: nota kasir, pembatalan nota, penerimaan, mutasi antar gudang, selisih stok opname,
-      dengan saldo setelah tiap dokumen. Saldo awal & akhir sama dengan Mutasi Item.${isStafToko() ? ' Penjualan kasir dijumlah per hari.' : ''}</div></div></div>
-    <div class="row" style="flex-wrap:wrap">${pilihToko('ksToko', f.toko, false)}
+  kartu.innerHTML = `<div class="card-head"><div><h2>Mutasi per Barang (Kartu Stok)</h2>
+      <div class="muted small">Mutasi satu barang (Biji). <b>Satu toko</b>: riwayat keluar-masuk per dokumen (nota kasir, pembatalan nota, penerimaan, mutasi antar gudang,
+      selisih stok opname) dengan saldo setelah tiap dokumen.${S.toko.length > 1 ? ' <b>Semua toko</b>: ringkasan barang itu di tiap toko (awal, penerimaan, penjualan, mutasi, selisih opname, akhir); klik toko untuk rinciannya.' : ''}
+      Saldo awal & akhir sama dengan Mutasi Item.${isStafToko() ? ' Penjualan kasir dijumlah per hari.' : ''}</div></div></div>
+    <div class="row" style="flex-wrap:wrap">${pilihToko('ksToko', f.toko, S.toko.length > 1 ? 'Semua toko' : false)}
       <input id="ksSku" list="ksSkuList" placeholder="Kode / nama barang" aria-label="Barang" value="${esc(f.sku)}" style="min-width:220px" autocomplete="off">
       <datalist id="ksSkuList"></datalist>
       <select id="ksZona" aria-label="Gudang">${GUDANG_LAPORAN.map(([v, l]) => `<option value="${v}" ${v === f.zona ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
@@ -1306,11 +1320,11 @@ function kartuStokBarang(kartu) {
     clearTimeout(tunda);
     const kata = e.target.value.trim();
     const toko = $('#ksToko', kartu).value;
-    if (kata.length < 2 || !toko) return;
+    if (kata.length < 2) return;
     tunda = setTimeout(async () => {
       const n = ++nomor;
       const pola = `%${kata.replace(/[%_]/g, ' ')}%`;
-      const cari = (kolom) => q(sb.from('produk_toko').select('sku,nama').eq('kode_toko', toko).ilike(kolom, pola).order('sku').limit(30)).catch(() => []);
+      const cari = (kolom) => { const t = sb.from('produk_toko').select('sku,nama'); return q((toko ? t.eq('kode_toko', toko) : t).ilike(kolom, pola).order('sku').limit(toko ? 30 : 150)).catch(() => []); };
       const [perKode, perNama] = await Promise.all([cari('sku'), cari('nama')]);
       const rows = [...new Map([...perKode, ...perNama].map((r) => [r.sku, r])).values()].slice(0, 30);
       if (n !== nomor || !kartu.isConnected) return;
@@ -1320,11 +1334,25 @@ function kartuStokBarang(kartu) {
   function baca() {
     Object.assign(f, { toko: $('#ksToko', kartu).value, sku: $('#ksSku', kartu).value.trim(), zona: $('#ksZona', kartu).value,
       dari: $('#ksDari', kartu).value, sampai: $('#ksSampai', kartu).value });
-    if (!f.toko) throw new Error('Pilih toko dulu.');
     if (!f.sku) throw new Error('Isi kode barang dulu (ketik kode / nama lalu pilih dari daftar).');
     if (!f.dari || !f.sampai || f.sampai < f.dari) throw new Error('Periode tidak valid: tanggal Dari harus sebelum atau sama dengan Sampai.');
   }
-  const ambil = () => rpc('kartu_stok', { p_kode_toko: f.toko, p_sku: f.sku, p_dari: f.dari, p_sampai: f.sampai, p_zona: f.zona || null });
+  const ambil = (toko = f.toko) => rpc('kartu_stok', { p_kode_toko: toko, p_sku: f.sku, p_dari: f.dari, p_sampai: f.sampai, p_zona: f.zona || null });
+  // Semua toko: kartu stok barang itu di tiap toko aktif. Toko yang tidak punya barang itu dilewati.
+  async function ambilSemua() {
+    const hasil = await Promise.all(S.toko.filter((t) => t.aktif !== false).map((t) => ambil(t.kode).then((r) => ({ kode: t.kode, r }), (galat) => ({ kode: t.kode, galat }))));
+    const lain = hasil.find((h) => h.galat && !/tidak ada di daftar barang/.test(pesanError(h.galat)));
+    if (lain) throw lain.galat;
+    const ada = hasil.filter((h) => h.r);
+    if (!ada.length) throw (hasil[0] ? hasil[0].galat : new Error('Belum ada toko.'));
+    const semua = ada.map((h) => ({ kode: h.kode, r: h.r, ...ringkasKartu(h.r) }));
+    return { sku: ada[0].r.sku, nama: (ada.find((h) => h.r.nama) || ada[0]).r.nama || '', tanpaNota: ada.some((h) => h.r.tanpa_nota),
+      toko: semua.filter((x) => x.dok || x.awal || x.akhir), jumlahToko: semua.length };
+  }
+  const ANGKA_RINGKAS = ['awal', 'terima', 'jual', 'mutasi', 'opname', 'akhir'];
+  const kolomRingkas = (tanpaNota) => [['kode', 'Toko'], ['awal', 'Awal'], ['terima', 'Penerimaan'], ['jual', tanpaNota ? 'Keluar di kasir' : 'Penjualan'],
+    ['mutasi', 'Mutasi / retur'], ['opname', 'Selisih opname'], ['akhir', 'Akhir'], ['dok', 'Dokumen']];
+  const totalRingkas = (rows) => Object.fromEntries([...ANGKA_RINGKAS, 'dok'].map((k) => [k, rows.reduce((a, x) => a + x[k], 0)]));
   const labelGudang = () => (GUDANG_LAPORAN.find(([v]) => v === f.zona) || GUDANG_LAPORAN[0])[1];
   const KOLOM = [
     { k: 'waktu', judul: 'Waktu', fmt: (v) => (v ? esc(fmtWaktu(v)) : '') },
@@ -1334,8 +1362,29 @@ function kartuStokBarang(kartu) {
     { k: 'keluar', judul: 'Keluar', num: true, fmt: (v) => (Number(v) ? num(v) : '') },
     { k: 'saldo', judul: 'Saldo', num: true, fmt: (v, r) => (r.tebal ? `<b>${num(v)}</b>` : num(v)) },
   ];
-  async function tampil() {
+  async function tampilSemua() {
     isi.innerHTML = '<div class="kosong">Memuat…</div>';
+    try {
+      const d = await ambilSemua();
+      f.sku = d.sku;
+      $('#ksSku', kartu).value = d.sku;
+      const plusMinus = (v) => (Number(v) > 0 ? `+${num(v)}` : num(v));
+      const kolom = kolomRingkas(d.tanpaNota).map(([k, judul]) => ({ k, judul, num: k !== 'kode',
+        fmt: k === 'kode' ? (v, r) => (r.total ? '<b>Total</b>' : `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>`)
+          : k === 'mutasi' || k === 'opname' ? (v) => (Number(v) ? plusMinus(v) : '') : k === 'akhir' ? (v) => `<b>${num(v)}</b>` : (v) => num(v) }));
+      isi.innerHTML = `<div class="muted small" id="ksRingkas" style="margin-bottom:8px"><b class="mono">${esc(d.sku)}</b> ${esc(d.nama)} ·
+          Semua toko · ${esc(labelGudang())} · ${esc(fmtTgl(f.dari))} s/d ${esc(fmtTgl(f.sampai))} · ${num(d.toko.length)} dari ${num(d.jumlahToko)} toko punya stok / mutasi</div>
+        ${tabel(kolom, d.toko.length ? [...d.toko, { kode: '', total: true, ...totalRingkas(d.toko) }] : [], { klik: true, kosong: 'Barang ini tidak punya stok atau mutasi di toko mana pun pada periode ini.' })}
+        ${d.toko.length ? `<div class="muted small" style="margin-top:6px">Awal + Penerimaan − ${d.tanpaNota ? 'Keluar di kasir' : 'Penjualan'} + Mutasi / retur + Selisih opname = Akhir.
+          <b>Mutasi / retur</b>: mutasi antar gudang dan retur ke supplier (minus = keluar)${f.zona ? '' : '; mutasi antar gudang di toko yang sama tidak dihitung'}.
+          ${d.tanpaNota ? '' : '<b>Penjualan</b>: kasir (dikurangi pembatalan nota) + terjual di Shopee. '}Klik toko untuk melihat rincian per dokumen.</div>` : ''}`;
+      onBaris(isi, d.toko, (x) => { f.toko = x.kode; $('#ksToko', kartu).value = x.kode; return tampil(); });
+    } catch (e) { isi.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
+  }
+  async function tampil() {
+    if (!f.toko) return tampilSemua();
+    isi.innerHTML = '<div class="kosong">Memuat…</div>';
+    onBaris(isi, [], () => {});
     try {
       const r = await ambil();
       f.sku = r.sku;
@@ -1351,17 +1400,34 @@ function kartuStokBarang(kartu) {
     } catch (e) { isi.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
   $('#ksLihat', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => { baca(); await tampil(); }));
-  $('#ksUnduh', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
-    baca();
-    const r = await ambil();
+  const aoaKartu = (toko, r) => {
     const semua = !f.zona;
-    const aoa = [['Kartu Stok'], ['Toko', `${f.toko} · ${namaToko(f.toko)}`], ['Barang', `${r.sku} · ${r.nama || ''}`], ['Gudang', labelGudang()],
+    return [['Kartu Stok'], ['Toko', `${toko} · ${namaToko(toko)}`], ['Barang', `${r.sku} · ${r.nama || ''}`], ['Gudang', labelGudang()],
       ['Periode', `${fmtTgl(f.dari)} s/d ${fmtTgl(f.sampai)}`], ['Stok per', r.stok_per ? `kiriman toko ${fmtWaktu(r.stok_per)}` : '-'], ['Satuan', 'Biji'], [],
       ['Waktu', 'Dokumen', 'Keterangan', 'Masuk', 'Keluar', 'Saldo'],
       ['', '', `Saldo awal ${fmtTgl(f.dari)}`, '', '', Number(r.saldo_awal)],
       ...r.baris.map((b) => [fmtWaktu(b.waktu), b.sumber === 'KASIR' ? '' : b.referensi, keteranganKartu(b, semua), Number(b.masuk) || '', Number(b.keluar) || '', Number(b.saldo)]),
       ['', '', `Saldo akhir ${fmtTgl(f.sampai)}`, Number(r.masuk), Number(r.keluar), Number(r.saldo_akhir)]];
-    unduhXlsxAoa(`Kartu_Stok_${f.toko}_${r.sku}_${f.dari}_${f.sampai}.xlsx`.replace(/[\\/:*?"<>|\s]+/g, '_'), [['Kartu Stok', aoa, [16, 22, 52, 10, 10, 10]]]);
+  };
+  const namaFile = (n) => n.replace(/[\\/:*?"<>|\s]+/g, '_');
+  $('#ksUnduh', kartu).addEventListener('click', (e) => sibuk(e.currentTarget, async () => {
+    baca();
+    if (f.toko) {
+      const r = await ambil();
+      unduhXlsxAoa(namaFile(`Kartu_Stok_${f.toko}_${r.sku}_${f.dari}_${f.sampai}.xlsx`), [['Kartu Stok', aoaKartu(f.toko, r), [16, 22, 52, 10, 10, 10]]]);
+      return;
+    }
+    const d = await ambilSemua();
+    if (!d.toko.length) { toast('Barang ini tidak punya stok atau mutasi di toko mana pun pada periode ini.', 'bad'); return; }
+    const kol = kolomRingkas(d.tanpaNota);
+    const t = totalRingkas(d.toko);
+    const ringkas = [['Mutasi per Barang'], ['Barang', `${d.sku} · ${d.nama}`], ['Toko', 'Semua toko'], ['Gudang', labelGudang()],
+      ['Periode', `${fmtTgl(f.dari)} s/d ${fmtTgl(f.sampai)}`], ['Satuan', 'Biji'], [],
+      ['Kode', 'Toko', ...kol.slice(1).map(([, judul]) => judul)],
+      ...d.toko.map((x) => [x.kode, namaToko(x.kode), ...kol.slice(1).map(([k]) => x[k])]),
+      ['Total', '', ...kol.slice(1).map(([k]) => t[k])]];
+    unduhXlsxAoa(namaFile(`Mutasi_Barang_Semua_${d.sku}_${f.dari}_${f.sampai}.xlsx`),
+      [['Ringkasan', ringkas, [8, 20, 10, 12, 14, 14, 14, 10, 10]], ...d.toko.map((x) => [x.kode, aoaKartu(x.kode, x.r), [16, 22, 52, 10, 10, 10]])]);
   }));
   return {
     buka(opsi) {
