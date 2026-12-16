@@ -1300,11 +1300,21 @@ function ringkasKartu(r) {
   }
   return x;
 }
+// Kartu stok semua toko: dokumen tiap toko digabung urut waktu. saldo = saldo toko itu sesudah dokumen;
+// saldo_semua = jumlah stok barang itu di semua toko sesudah dokumen.
+function gabungKartu(toko) {
+  const baris = toko.flatMap((x, t) => (x.r.baris || []).map((b, i) => ({ ...b, toko: x.kode, _t: t, _i: i, _w: new Date(b.waktu).getTime() || 0 })))
+    .sort((a, b) => a._w - b._w || a._t - b._t || a._i - b._i);
+  let saldo = toko.reduce((a, x) => a + x.awal, 0);
+  for (const b of baris) { saldo += (Number(b.masuk) || 0) - (Number(b.keluar) || 0); b.saldo_semua = saldo; }
+  return baris;
+}
+const BATAS_LAYAR_KARTU = 1000;
 function kartuStokBarang(kartu) {
   const f = S.kartuStok || (S.kartuStok = { toko: S.toko.length === 1 ? S.toko[0].kode : '', sku: '', zona: '', dari: `${hariIni().slice(0, 8)}01`, sampai: hariIni() });
   kartu.innerHTML = `<div class="card-head"><div><h2>Mutasi per Barang (Kartu Stok)</h2>
       <div class="muted small">Mutasi satu barang (Biji). <b>Satu toko</b>: riwayat keluar-masuk per dokumen (nota kasir, pembatalan nota, penerimaan, mutasi antar gudang,
-      selisih stok opname) dengan saldo setelah tiap dokumen.${S.toko.length > 1 ? ' <b>Semua toko</b>: ringkasan barang itu di tiap toko (awal, penerimaan, penjualan, mutasi, selisih opname, akhir); klik toko untuk rinciannya.' : ''}
+      selisih stok opname) dengan saldo setelah tiap dokumen.${S.toko.length > 1 ? ' <b>Semua toko</b>: ringkasan barang itu di tiap toko (awal, penerimaan, penjualan, mutasi, selisih opname, akhir) dan kartu stok gabungan semua toko per dokumen; klik toko untuk kartu stok toko itu saja.' : ''}
       Saldo awal & akhir sama dengan Mutasi Item.${isStafToko() ? ' Penjualan kasir dijumlah per hari.' : ''}</div></div></div>
     <div class="row" style="flex-wrap:wrap">${pilihToko('ksToko', f.toko, S.toko.length > 1 ? 'Semua toko' : false)}
       <input id="ksSku" list="ksSkuList" placeholder="Kode / nama barang" aria-label="Barang" value="${esc(f.sku)}" style="min-width:220px" autocomplete="off">
@@ -1372,12 +1382,30 @@ function kartuStokBarang(kartu) {
       const kolom = kolomRingkas(d.tanpaNota).map(([k, judul]) => ({ k, judul, num: k !== 'kode',
         fmt: k === 'kode' ? (v, r) => (r.total ? '<b>Total</b>' : `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>`)
           : k === 'mutasi' || k === 'opname' ? (v) => (Number(v) ? plusMinus(v) : '') : k === 'akhir' ? (v) => `<b>${num(v)}</b>` : (v) => num(v) }));
+      const t = totalRingkas(d.toko);
+      const semuaDok = gabungKartu(d.toko);
+      const lewat = Math.max(semuaDok.length - BATAS_LAYAR_KARTU, 0);
+      const masukSemua = semuaDok.reduce((a, b) => a + (Number(b.masuk) || 0), 0);
+      const keluarSemua = semuaDok.reduce((a, b) => a + (Number(b.keluar) || 0), 0);
+      const barisRinci = [
+        lewat ? { ket: `${num(lewat)} dokumen sebelumnya tidak ditampilkan (Unduh Excel untuk semuanya)`, saldo_semua: semuaDok[lewat - 1].saldo_semua, tebal: true }
+          : { ket: `Saldo awal ${fmtTgl(f.dari)}`, saldo_semua: t.awal, tebal: true },
+        ...semuaDok.slice(lewat).map((b) => ({ ...b, ket: keteranganKartu(b, !f.zona) })),
+        { ket: `Saldo akhir ${fmtTgl(f.sampai)}`, masuk: masukSemua, keluar: keluarSemua, saldo_semua: t.akhir, tebal: true }];
+      const KOLOM_RINCI = [KOLOM[0], { k: 'toko', judul: 'Toko', fmt: (v) => (v ? `<b>${esc(v)}</b>` : '') }, KOLOM[1], KOLOM[2], KOLOM[3], KOLOM[4],
+        { k: 'saldo', judul: 'Saldo toko', num: true, fmt: (v, r) => (r.tebal ? '' : num(v)) },
+        { k: 'saldo_semua', judul: 'Saldo semua toko', num: true, fmt: (v, r) => (r.tebal ? `<b>${num(v)}</b>` : num(v)) }];
       isi.innerHTML = `<div class="muted small" id="ksRingkas" style="margin-bottom:8px"><b class="mono">${esc(d.sku)}</b> ${esc(d.nama)} ·
-          Semua toko · ${esc(labelGudang())} · ${esc(fmtTgl(f.dari))} s/d ${esc(fmtTgl(f.sampai))} · ${num(d.toko.length)} dari ${num(d.jumlahToko)} toko punya stok / mutasi</div>
-        ${tabel(kolom, d.toko.length ? [...d.toko, { kode: '', total: true, ...totalRingkas(d.toko) }] : [], { klik: true, kosong: 'Barang ini tidak punya stok atau mutasi di toko mana pun pada periode ini.' })}
+          Semua toko · ${esc(labelGudang())} · ${esc(fmtTgl(f.dari))} s/d ${esc(fmtTgl(f.sampai))} · ${num(d.toko.length)} dari ${num(d.jumlahToko)} toko punya stok / mutasi ·
+          ${num(semuaDok.length)} dokumen</div>
+        <div id="ksPerToko">${tabel(kolom, d.toko.length ? [...d.toko, { kode: '', total: true, ...t }] : [], { klik: true, kosong: 'Barang ini tidak punya stok atau mutasi di toko mana pun pada periode ini.' })}</div>
         ${d.toko.length ? `<div class="muted small" style="margin-top:6px">Awal + Penerimaan − ${d.tanpaNota ? 'Keluar di kasir' : 'Penjualan'} + Mutasi / retur + Selisih opname = Akhir.
           <b>Mutasi / retur</b>: mutasi antar gudang dan retur ke supplier (minus = keluar)${f.zona ? '' : '; mutasi antar gudang di toko yang sama tidak dihitung'}.
-          ${d.tanpaNota ? '' : '<b>Penjualan</b>: kasir (dikurangi pembatalan nota) + terjual di Shopee. '}Klik toko untuk melihat rincian per dokumen.</div>` : ''}`;
+          ${d.tanpaNota ? '' : '<b>Penjualan</b>: kasir (dikurangi pembatalan nota) + terjual di Shopee. '}Klik toko untuk melihat kartu stok toko itu saja.</div>
+        <h3 style="margin:16px 0 6px">Kartu stok semua toko</h3>
+        <div class="muted small" style="margin-bottom:8px">Semua dokumen barang ini dari semua toko, urut waktu. <b>Saldo toko</b>: stok di toko itu sesudah dokumen;
+          <b>Saldo semua toko</b>: jumlah stok di semua toko sesudah dokumen.</div>
+        <div id="ksRinci">${tabel(KOLOM_RINCI, barisRinci)}</div>` : ''}`;
       onBaris(isi, d.toko, (x) => { f.toko = x.kode; $('#ksToko', kartu).value = x.kode; return tampil(); });
     } catch (e) { isi.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
@@ -1426,8 +1454,15 @@ function kartuStokBarang(kartu) {
       ['Kode', 'Toko', ...kol.slice(1).map(([, judul]) => judul)],
       ...d.toko.map((x) => [x.kode, namaToko(x.kode), ...kol.slice(1).map(([k]) => x[k])]),
       ['Total', '', ...kol.slice(1).map(([k]) => t[k])]];
+    const semuaDok = gabungKartu(d.toko);
+    const gabung = [['Kartu Stok Semua Toko'], ['Barang', `${d.sku} · ${d.nama}`], ['Gudang', labelGudang()],
+      ['Periode', `${fmtTgl(f.dari)} s/d ${fmtTgl(f.sampai)}`], ['Satuan', 'Biji'], [],
+      ['Waktu', 'Toko', 'Dokumen', 'Keterangan', 'Masuk', 'Keluar', 'Saldo toko', 'Saldo semua toko'],
+      ['', '', '', `Saldo awal ${fmtTgl(f.dari)}`, '', '', '', t.awal],
+      ...semuaDok.map((b) => [fmtWaktu(b.waktu), b.toko, b.sumber === 'KASIR' ? '' : b.referensi, keteranganKartu(b, !f.zona), Number(b.masuk) || '', Number(b.keluar) || '', Number(b.saldo), b.saldo_semua]),
+      ['', '', '', `Saldo akhir ${fmtTgl(f.sampai)}`, semuaDok.reduce((a, b) => a + (Number(b.masuk) || 0), 0), semuaDok.reduce((a, b) => a + (Number(b.keluar) || 0), 0), '', t.akhir]];
     unduhXlsxAoa(namaFile(`Mutasi_Barang_Semua_${d.sku}_${f.dari}_${f.sampai}.xlsx`),
-      [['Ringkasan', ringkas, [8, 20, 10, 12, 14, 14, 14, 10, 10]], ...d.toko.map((x) => [x.kode, aoaKartu(x.kode, x.r), [16, 22, 52, 10, 10, 10]])]);
+      [['Ringkasan', ringkas, [8, 20, 10, 12, 14, 14, 14, 10, 10]], ['Semua Toko', gabung, [16, 7, 22, 52, 10, 10, 11, 16]], ...d.toko.map((x) => [x.kode, aoaKartu(x.kode, x.r), [16, 22, 52, 10, 10, 10]])]);
   }));
   return {
     buka(opsi) {
