@@ -17,7 +17,7 @@ const XLSX = require('xlsx');
 
 const ROOT = path.join(__dirname, '..', '..');
 const { Database } = require(path.join(ROOT, 'src/db'));
-const { createServices } = require(path.join(ROOT, 'src/services'));
+const { createServices, localNow } = require(path.join(ROOT, 'src/services'));
 const { createMotherbase } = require(path.join(ROOT, 'src/motherbase'));
 const acc = require('../accurate/accurate-do');
 
@@ -275,7 +275,8 @@ function fileAccurate() {
 
   // ---------------------------------------------------------------- 3. Toko Trizone
   console.log('Trizone → mother base');
-  const T = createServices(await Database.open(null));
+  const dbT = await Database.open(null);
+  const T = createServices(dbT);
   T.saveSettings({ store_name: 'Tropodo (uji)' });
   T.importRows([
     { Barcode: '2000000000101', SKU: 'UJ-KESET', Nama_Barang: 'Keset Uji', Harga_Jual: 15000, Satuan_Masuk: 'Pcs', Rasio_Isi_Dus: 1, Stok_Awal_Toko: 5 },
@@ -299,7 +300,21 @@ function fileAccurate() {
   T.createTransferDoc({ from_zone: 'warehouse', to_zone: 'floor', reason: 'Isi rak', items: [{ sku: 'UJ-KESET', qty: 20 }, { sku: 'UJ-KURSI', qty: 6 }] });
   T.createTransferDoc({ from_zone: 'warehouse', to_zone: 'shopee', reason: 'Stok online', items: [{ sku: 'UJ-KESET', qty: 10 }] });
   T.createTransferDoc({ from_zone: 'shopee', to_zone: 'shopee_sold', reason: 'Pesanan', items: [{ sku: 'UJ-KESET', qty: 3 }] });
-  T.createTransferDoc({ from_zone: 'customer', to_zone: 'damaged', reason: 'Retur rusak', items: [{ sku: 'UJ-KURSI', qty: 1 }] });
+  // Dokumen lama "Retur Pelanggan → Gudang BS": arah ini sudah dihapus dari Trizone (1.23.14), tetapi dokumennya masih
+  // tersimpan di database toko dan ikut dikirim ulang. Disisipkan langsung seperti yang ditulis versi lama
+  // (dokumen + baris + stok Gudang BS bertambah), untuk membuktikan kantor tetap membaca & menghitungnya.
+  dbT.tx(() => {
+    const now = localNow();
+    const awalan = `MT-${now.slice(0, 10).replace(/-/g, '')}-`;
+    const akhir = dbT.get('SELECT doc_no FROM stock_transfer_docs WHERE doc_no LIKE ? ORDER BY doc_no DESC LIMIT 1', [`${awalan}%`]);
+    dbT.run("INSERT INTO stock_transfer_docs(doc_no, from_zone, to_zone, reason, created_at, line_count, total_qty) VALUES(?, 'customer', 'damaged', 'Retur rusak', ?, 1, 1)",
+      [awalan + String((akhir ? Number(akhir.doc_no.slice(awalan.length)) : 0) + 1).padStart(3, '0'), now]);
+    dbT.run("INSERT INTO stock_transfers(sku, from_zone, to_zone, qty, reason, created_at, doc_id, pack_type, pack_qty) VALUES('UJ-KURSI', 'customer', 'damaged', 1, 'Retur rusak', ?, ?, 'Biji', 1)",
+      [now, dbT.lastId()]);
+    dbT.run("UPDATE inventory SET damaged_stock = damaged_stock + 1 WHERE sku = 'UJ-KURSI'");
+  });
+  assert.throws(() => T.createTransferDoc({ from_zone: 'customer', to_zone: 'damaged', reason: 'Retur rusak', items: [{ sku: 'UJ-KURSI', qty: 1 }] }), /Arah mutasi tidak valid/);
+  assert.deepStrictEqual([T.getProduct('UJ-KURSI').damaged_stock, T.listTransferDocs({}).filter((d) => d.reason === 'Retur rusak').map((d) => `${d.from_zone}>${d.to_zone}`)], [1, ['customer>damaged']]);
   T.openShift({ cashier_name: 'Rina' });
   T.checkout({ items: [{ sku: 'UJ-KESET', qty: 4 }, { sku: 'UJ-KURSI', qty: 1 }], payment_method: 'Tunai', cash_received: 1e6 });
   T.checkout({ items: [{ sku: 'UJ-KESET', qty: 2 }], payment_method: 'QRIS' });

@@ -848,6 +848,11 @@ function pdfTeks(halaman) {
     const barisRb = await page.$$eval('#rbIsi tbody tr', (x) => x.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
     assert.strictEqual(barisRb.length, dokRb.length + 1, barisRb.map((r) => r.join('|')).join('; '));
     assert.strictEqual(Number(barisRb[barisRb.length - 1][6].replace(/\./g, '')), dokRb.reduce((a, x) => a + x.qty, 0));
+    // Retur contoh dibuat lewat menu Retur Barang Trizone: dokumen RB-… dengan supplier & tag karung terpisah dari alasan
+    const rbDemo = barisRb.find((r) => /^TRP/.test(r[1]));
+    assert.ok(rbDemo, 'retur contoh TRP tampil');
+    assert.deepStrictEqual([/^RB-\d{8}-\d{3}$/.test(rbDemo[2]), rbDemo[3], rbDemo[4], rbDemo[5], rbDemo[6], /Masih di toko/.test(rbDemo[7])],
+      [true, 'PT Contoh Kantor', 'TAG-01', '2', '5', true], rbDemo.join('|'));
     await shot('03j-laporan-retur');
     const [xlsRb] = await Promise.all([page.waitForEvent('download'), page.click('#rbUnduh')]);
     assert.match(xlsRb.suggestedFilename(), /^Retur_Barang_Semua_2000-01-01_/);
@@ -856,6 +861,7 @@ function pdfTeks(halaman) {
     const rinciRb = XLSX.utils.sheet_to_json(bukuRb.Sheets.Rincian, { header: 1, defval: '' });
     assert.deepStrictEqual(rinciRb[3].slice(0, 5), ['Tanggal', 'Toko', 'No. Dokumen', 'Supplier', 'Tag Karung']);
     assert.strictEqual(rinciRb.length - 5, dokRb.reduce((a, x) => a + x.n, 0));
+    assert.ok(rinciRb.slice(4, -1).every((r) => /^RB-/.test(r[2]) && r[3] === 'PT Contoh Kantor' && r[4] === 'TAG-01'), JSON.stringify(rinciRb.slice(4, -1)));
     assert.strictEqual(rinciRb[rinciRb.length - 1][8], dokRb.reduce((a, x) => a + x.qty, 0));
     ok('laporan: Retur Barang per dokumen (supplier, tag karung, status kirim), Excel rincian per barang + per dokumen, total = database');
 
