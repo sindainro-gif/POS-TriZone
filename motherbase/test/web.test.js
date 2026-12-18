@@ -1815,11 +1815,19 @@ function pdfTeks(halaman) {
     await page.fill('#sbBaru2', 'rahasia-baru-1');
     await page.click('#sbBtn');
     await page.waitForSelector('#isi .page-head');
-    const menuGudang = await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h));
-    assert.ok(menuGudang.includes('stok') && !menuGudang.includes('keuangan'), menuGudang.join(','));
-    await page.goto(`${BASE}/#keuangan`);
-    await page.waitForSelector('#isi .page-head');
-    assert.match(await page.textContent('#isi h1'), /Ringkasan/, 'gudang: #keuangan dialihkan');
+    // Gudang: tanpa Ringkasan, Penjualan, Keuangan; halaman pertama & alamat yang tidak boleh = Stok & Barang
+    assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'gudang: halaman pertama');
+    assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'stok');
+    const menuGudang = await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h));
+    assert.deepStrictEqual(menuGudang, ['pesanan', 'stok', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten'], menuGudang.join(','));
+    for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
+      await page.goto(`${BASE}/#laporan`);
+      await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));
+      await page.goto(`${BASE}/#${hal}`);
+      await page.waitForFunction(() => /Stok & Barang/.test(document.querySelector('#isi h1')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+      assert.match(await page.textContent('#isi h1'), /Stok & Barang/, `gudang: #${hal} dialihkan`);
+    }
+    await shot('09e-gudang-tanpa-ringkasan');
     await keluar();
     await loginSebagai('gudang.baru@contoh.local', 'sementara123');
     await page.waitForFunction(() => /salah/.test(document.querySelector('#lgErr').textContent));

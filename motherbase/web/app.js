@@ -151,6 +151,9 @@ const isOwnerKeuangan = () => ['owner', 'pemilik_keuangan'].includes(peran());
 const isKeuanganKantor = () => ['owner', 'admin_kantor'].includes(peran());
 // AR: hanya Keuangan → Faktur & Pembayaran (faktur pemasok, pembayaran, dan pembagiannya)
 const isAR = () => peran() === 'ar';
+// Gudang (admin gudang): tanpa Ringkasan, Penjualan, dan Keuangan
+const isGudang = () => peran() === 'gudang';
+const TANPA_GUDANG = ['ringkasan', 'penjualan', 'keuangan'];
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
 const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
@@ -239,6 +242,7 @@ const HALAMAN = [
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
 const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id) : isAR() ? h.id === 'keuangan'
+  : isGudang() && TANPA_GUDANG.includes(h.id) ? false
   : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
   || (h.untuk === 'keuangan' && isKeuangan()));
 
@@ -4676,7 +4680,8 @@ async function route() {
   if (id === 'opname') { S.tabStok = 'kantor'; id = 'stok'; }
   if (id === 'pembatalan') { S.tabPenjualan = 'batal'; id = 'penjualan'; }
   if (id === 'retur') { S.tabKiriman = 'toko'; id = 'kiriman'; } // menu Retur Barang sudah digabung ke Surat Jalan & Retur // menu Pembatalan Nota sudah ada di Penjualan → Pembatalan
-  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find(boleh) || HALAMAN[0];
+  // Halaman yang tidak boleh dibuka (mis. Ringkasan untuk gudang) → Stok & Barang bila boleh, selain itu menu pertama
+  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find((x) => x.id === 'stok' && boleh(x) && isGudang()) || HALAMAN.find(boleh) || HALAMAN[0];
   $$('.nav a').forEach((a) => a.classList.toggle('aktif', a.dataset.h === h.id));
   document.title = `${h.judul} · Mother Base`;
   const el = $('#isi');
