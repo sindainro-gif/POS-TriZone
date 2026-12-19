@@ -9,6 +9,7 @@ const { createServices, TEMPLATE_HEADERS, TEMPLATE_SAMPLE, RECEPTION_TEMPLATE_HE
 const reports = require('./reports');
 const { buildReceiptLines, buildReceiptRows, buildShiftRows, buildOrderRows, receiptFragment, receiptPage, FONT_SCALES } = require('./receipt');
 const { labelPages, labelPreview } = require('./labels');
+const { loadHtml } = require('./printhtml');
 const { startServer, createRemoteClient, newPairKey, findServers, DEFAULT_PORT } = require('./remote');
 const { loadDevice, saveDevice, PRINTER_KEYS, MODES } = require('./device');
 const { createOfflineStore } = require('./offline');
@@ -108,7 +109,7 @@ function lanAddresses() {
 async function htmlToPdf(html) {
   const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
-    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    await loadHtml(w, html);
     return await w.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { marginType: 'default' } });
   } finally {
     w.destroy();
@@ -131,7 +132,7 @@ async function printPage(page, { deviceName, pdfName, what }) {
   // Halaman ini buatan aplikasi sendiri tanpa skrip; JavaScript hanya dipakai untuk mengukur.
   const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: !!page.measure } });
   try {
-    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page.html));
+    await loadHtml(w, page.html);
     if (page.measure) {
       try {
         const px = await w.webContents.executeJavaScript(`Math.ceil(document.querySelector(${JSON.stringify(page.measure)}).getBoundingClientRect().bottom)`);

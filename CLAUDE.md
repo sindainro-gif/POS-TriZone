@@ -43,7 +43,7 @@ dalam **bahasa Indonesia** yang sederhana.
   pengguna, PIN, mother base `mbBatch` / `snapshotData`).
 - `src/db.js`: skema SQLite. **Kolom baru lewat `ADDED_COLUMNS`**; CHECK yang berubah lewat `ZONE_CHECK_FIXES`.
 - `src/renderer/` (`index.html`, `app.js`, `common.js`, `style.css`): tampilan. Menu per peran di `ROLE_VIEWS`.
-- `src/receipt.js` (nota thermal), `src/reports.js` (PDF A4 / laporan), `src/drawer.js` (laci kasir),
+- `src/receipt.js` (nota thermal), `src/reports.js` (PDF A4 / laporan), `src/printhtml.js` (muat halaman cetak / PDF), `src/drawer.js` (laci kasir),
   `src/remote.js` (LAN), `src/offline.js` (mode darurat PC Kasir), `src/motherbase.js` (kiriman ke kantor).
 - Peran: `admin`, `gudang`, `manukan` (= gudang tanpa Retur Barang), `kasir`.
 - Variabel uji: `POS_DATA_DIR`, `POS_PRINT_TO_PDF` (nota / laci ke file), `POS_SAVE_DIR` (simpan tanpa dialog),

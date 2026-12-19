@@ -647,7 +647,8 @@ app.on('browser-window-created', (_e, win) => {
       await run(`document.querySelector('#modalRoot .modal-foot .btn.ghost').click()`);
       await wait(300);
       console.log('tanggal terima lama:', JSON.stringify({ oldDate, oldAsk: oldAsk.title }));
-      if (!/^id/.test(oldDate.lang) || !/\(20 hari lalu\)$/.test(oldDate.text) || !/(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)/.test(oldDate.text) || !oldDate.red
+      // macOS mengabaikan opsi bahasa aplikasi (selalu bahasa sistem), jadi bahasa hanya dicek di luar Mac
+      if ((process.platform !== 'darwin' && !/^id/.test(oldDate.lang)) || !/\(20 hari lalu\)$/.test(oldDate.text) || !/(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)/.test(oldDate.text) || !oldDate.red
         || oldAsk.title !== 'Periksa Tanggal Terima' || !/20 hari/.test(oldAsk.body) || svc.listReceptions({ q: 'SJ-ENTER' }).length) throw new Error('tanggal terima lama seharusnya ditulis lengkap & dikonfirmasi');
       await run(`document.querySelector('#rcDate').value = '${kemarin}'`);
       await run(`document.querySelector('#rcSave').click()`);
@@ -867,6 +868,21 @@ app.on('browser-window-created', (_e, win) => {
       console.log('pilihan kertas:', JSON.stringify({ lbClosed, rol2: p2, default: p1, remembered }));
       if (!lbClosed.setup || lbClosed.papers.length !== 2 || !p2.pdf || !p1.pdf || p2.w !== 70 || p1.w === 70 || remembered !== String(svc.listLabelDesigns().find((x) => x.is_default).id)) {
         throw new Error('pilihan Kertas saat cetak label tidak sesuai');
+      }
+      // Antrian besar (halaman > 2 MB): dulu gagal ERR_INVALID_URL
+      {
+        const { labelPages } = require('../src/labels');
+        const design = svc.listLabelDesigns().find((x) => x.is_default);
+        const prod = svc.listProducts({}).find((x) => x.barcode);
+        const want = labelPages(design.config, [{ product: prod, copies: 1500 }]);
+        if (encodeURIComponent(want.html).length < 2 * 1024 * 1024) throw new Error('uji label banyak: halaman seharusnya > 2 MB');
+        const before = new Set(fs.readdirSync(out).filter((x) => x.startsWith('Label_')));
+        await wait(1100); // nama PDF label per detik
+        const r = await run(`window.posBridge.call('labels:print', ${JSON.stringify({ design_id: design.id, items: [{ sku: prod.sku, copies: 1500 }] })})`);
+        const pdf = fs.readdirSync(out).find((x) => x.startsWith('Label_') && !before.has(x));
+        const pages = pdf ? (fs.readFileSync(path.join(out, pdf)).toString('latin1').match(/\/Type\s*\/Page\b/g) || []).length : 0;
+        console.log('cetak 1500 label:', JSON.stringify({ r, pages, want: want.pageCount }));
+        if (!r.ok || r.data.labels !== 1500 || pages !== want.pageCount) throw new Error('mencetak 1500 label sekaligus gagal');
       }
       await shot('05b2-cetak-barcode-kertas');
       await run(`document.querySelector('[data-view=products]').click()`);
