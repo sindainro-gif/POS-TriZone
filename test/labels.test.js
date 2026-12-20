@@ -49,6 +49,40 @@ const product = (n) => ({ sku: `SKU-${n}`, barcode: '4006381333931', name: `Bara
     assert.deepStrictEqual(r.values.slice(1, 5), [12, 34, 56, 78]);
   });
 
+  await t('Code 128: deretan angka memakai set C (lebih pendek), hasil scan tetap teks yang sama', () => {
+    // Pembaca sederhana: nilai simbol → teks (set B / set C, kode pindah 99 / 100)
+    const decode = (vals) => {
+      let set = vals[0] === 105 ? 'C' : 'B';
+      let out = '';
+      for (const v of vals.slice(1, -2)) {
+        if (set === 'B') { if (v === 99) set = 'C'; else out += String.fromCharCode(v + 32); } else if (v === 100) set = 'B'; else out += String(v).padStart(2, '0');
+      }
+      return out;
+    };
+    for (const c of ['PP00102', 'PP0180', 'MNM-001', '12345678', '12345', '8991234567890', 'A1234567B', 'AB123456CD1234', '1234AB', '99', 'X']) {
+      const r = L.encodeCode128(c);
+      assert.strictEqual(decode(r.values), c, c);
+      const sum = r.values.slice(0, -2).reduce((a, v, i) => a + (i === 0 ? v : v * i), 0) % 103;
+      assert.strictEqual(r.values[r.values.length - 2], sum, `checksum ${c}`);
+      assert.strictEqual(r.bits.length, 11 * (r.values.length - 1) + 13, `panjang ${c}`);
+    }
+    // PP00102 (7 huruf) sama pendeknya dengan barcode 6 huruf: P P 0 | set C 01 02
+    assert.deepStrictEqual(L.encodeCode128('PP00102').values.slice(0, 7), [104, 48, 48, 16, 99, 1, 2]);
+    assert.ok(L.encodeCode128('PP00102').bits.length <= L.encodeCode128('PPABCD').bits.length);
+    // Angka di tengah kurang dari 6 digit tetap set B
+    assert.strictEqual(L.encodeCode128('A1234B').values.includes(99), false);
+  });
+
+  await t('barcode di label sempit (3 kolom, 32,67 mm) tetap 2 titik printer, tidak tiba-tiba setengah lebar', () => {
+    const w = (code) => Number(L.barcodeSvg(code, { widthMm: 32.67, heightMm: 7 }).match(/width="([\d.]+)mm"/)[1]);
+    // Dulu: PP0180 = 30,25 mm tetapi PP00102 = 16,5 mm (modul 1 titik)
+    assert.deepStrictEqual([w('PP0180'), w('PP00102')], [27.5, 30.25]);
+    // Kode 7 huruf tanpa angka: ruang kosong dikurangi (9 modul) supaya modul tetap 0,25 mm
+    assert.strictEqual(w('ABCDEFG'), 32.5);
+    // Terlalu panjang untuk 2 titik: tetap 1 titik (tidak melebihi kotak)
+    assert.ok(w('ABCDEFGHIJKLMN') <= 32.67);
+  });
+
   await t('mode auto memilih EAN-13 / Code 128', () => {
     assert.strictEqual(L.encodeBarcode('4006381333931').type, 'ean13');
     assert.strictEqual(L.encodeBarcode('MNM-001').type, 'code128');

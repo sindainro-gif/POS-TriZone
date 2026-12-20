@@ -45,24 +45,46 @@ const C128 = [
 ];
 const START_B = 104;
 const START_C = 105;
+const CODE_B = 100; // pindah ke set B (dari set C)
+const CODE_C = 99; // pindah ke set C (dari set B)
 const STOP = 106;
+
+// Set B untuk huruf; deretan angka panjang memakai set C (dua digit per simbol): di awal / akhir kode mulai 4 digit,
+// di tengah mulai 6 digit. Barcode jadi lebih pendek, mis. PP00102 sama pendeknya dengan PP0180, sehingga batangnya
+// tetap lebar di label sempit. Hasil scan tetap teks yang sama.
+function code128Values(c) {
+  const values = [];
+  let set = '';
+  const isDigit = (k) => c.charCodeAt(k) >= 48 && c.charCodeAt(k) <= 57;
+  const runAt = (k) => { let j = k; while (j < c.length && isDigit(j)) j++; return j - k; };
+  const toB = () => { if (set !== 'B') { values.push(set ? CODE_B : START_B); set = 'B'; } };
+  const pushB = (ch) => {
+    const v = ch.charCodeAt(0) - 32;
+    if (v < 0 || v > 95) throw new Error(`Karakter "${ch}" tidak didukung Code 128.`);
+    toB();
+    values.push(v);
+  };
+  let i = 0;
+  while (i < c.length) {
+    const n = runAt(i);
+    if (n >= (i === 0 || i + n === c.length ? 4 : 6)) {
+      // Jumlah digit ganjil: satu digit tetap di set B (di depan deretan, atau di belakang bila deretan di awal kode)
+      if (n % 2 && i > 0) { pushB(c[i]); i += 1; }
+      const pairs = Math.floor((n % 2 && i === 0 ? n - 1 : runAt(i)) / 2);
+      if (set !== 'C') { values.push(set ? CODE_C : START_C); set = 'C'; }
+      for (let k = 0; k < pairs; k++, i += 2) values.push(Number(c.slice(i, i + 2)));
+      continue;
+    }
+    pushB(c[i]);
+    i += 1;
+  }
+  return values;
+}
 
 function encodeCode128(code) {
   const c = String(code);
   if (!c.length) throw new Error('Barcode kosong.');
-  let values;
-  if (/^\d+$/.test(c) && c.length % 2 === 0 && c.length >= 4) {
-    // Set C: dua digit per simbol, lebih ringkas untuk kode angka
-    values = [START_C];
-    for (let i = 0; i < c.length; i += 2) values.push(Number(c.slice(i, i + 2)));
-  } else {
-    values = [START_B];
-    for (const ch of c) {
-      const v = ch.charCodeAt(0) - 32;
-      if (v < 0 || v > 95) throw new Error(`Karakter "${ch}" tidak didukung Code 128.`);
-      values.push(v);
-    }
-  }
+  const values = code128Values(c);
   const check = values.reduce((s, v, i) => s + (i === 0 ? v : v * i), 0) % 103;
   values.push(check, STOP);
   let bits = '';
@@ -81,12 +103,18 @@ function encodeBarcode(code, type = 'auto') {
 // Lebar satu titik printer thermal 203 dpi (8 titik/mm)
 const DOT_MM = 0.125;
 
-// widthMm = lebar maksimum; lebar modul dibulatkan ke kelipatan titik printer agar batang rata & mudah di-scan
+// widthMm = lebar maksimum; lebar modul dibulatkan ke kelipatan titik printer agar batang rata & mudah di-scan.
+// Ruang kosong kiri-kanan (quiet zone) idealnya 10 modul. Bila dengan itu modul hanya muat 1 titik printer, ruang kosong
+// di dalam kotak boleh dikurangi sampai 5 modul (sisanya dari tepi / jarak antar label) supaya modul tetap 2 titik:
+// dulu barcode yang sedikit lebih panjang (mis. PP00102 di label 3 kolom) tiba-tiba tercetak setengah lebar.
 function barcodeSvg(code, { type = 'auto', heightMm = 8, widthMm = 40 } = {}) {
   const { bits } = encodeBarcode(code, type);
-  const quiet = 10;
+  const dotsFor = (quiet) => Math.floor((widthMm / (bits.length + quiet * 2)) / DOT_MM + 1e-9);
+  let dots = Math.min(4, Math.max(1, dotsFor(10)));
+  if (dots < 2 && dotsFor(5) >= 2) dots = 2;
+  const moduleMm = dots * DOT_MM;
+  const quiet = Math.max(0, Math.min(10, Math.floor((widthMm / moduleMm + 1e-9 - bits.length) / 2)));
   const total = bits.length + quiet * 2;
-  const moduleMm = Math.min(0.5, Math.max(DOT_MM, Math.floor(widthMm / total / DOT_MM) * DOT_MM));
   widthMm = (moduleMm * total).toFixed(3);
   let rects = '';
   let x = 0;
