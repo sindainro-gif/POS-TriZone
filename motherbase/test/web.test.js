@@ -1365,7 +1365,7 @@ function pdfTeks(halaman) {
     await buka('keuangan');
     await page.waitForSelector('#kuToko');
     assert.deepStrictEqual(await page.$$eval('#kuToko option', (o) => o.map((x) => x.value)), ['TRP', 'PAM'], 'toko keuangan aktif, urut toko');
-    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'faktur', 'persediaan', 'pengaturan']);
+    assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['neraca', 'labarugi', 'jurnal', 'bukubesar', 'bank', 'faktur', 'persediaan', 'aset', 'pengaturan']);
     await page.waitForSelector('#kuIsi .alert.ok');
     assert.match(await page.textContent('#kuInfo'), /Saldo awal Tropodo .* belum diisi/);
     // Saldo awal: Kas Besar + Bank BTN − Utang Usaha → selisih ke Ekuitas Saldo Awal
@@ -1761,7 +1761,7 @@ function pdfTeks(halaman) {
     assert.match((await page.innerText('#bgFaktur .apBulatL:not(.hidden)')).replace(/\s+/g, ' '), /bulatkan sisa Rp 500/);
     await page.check('#bgFaktur .apBulat');
     assert.match(await page.textContent('#bgFaktur [data-info]'), /pembulatan Rp 500/);
-    await shot('13m-keuangan-pembulatan');
+    await shot('13i-keuangan-pembulatan');
     await page.click('.modal-kaki .btn.primary');
     await toastCocok(/Sisa 1 nota dibulatkan/);
     await tungguDb(sqlBulat, [1, 500]);
@@ -1795,6 +1795,93 @@ function pdfTeks(halaman) {
     await tungguDb("select count(*)::int, sum(jumlah)::int from pembayaran_bagi where dibatalkan_at is null", [3, 744000]);
     await tungguDb(sqlFk1, [0]);
     ok('keuangan faktur & pembayaran: centang Lunas per nota (isi = sisa tagihan), pilihan "bulatkan sisa" hanya untuk sisa kecil, pembulatan jadi pembayaran akun Pembulatan & nota lunas, batal pembagian = pembulatan ikut batal, tombol Bulatkan sisa di rincian faktur');
+
+    // Keuangan → Aset Tetap (owner): tambah aset (pratinjau penyusutan), daftar & pembanding buku, jadwal, lepas, batal lepas, Excel, batal
+    const mulaiTrp = (await db("select tanggal_mulai::text as t from keuangan_toko where kode_toko = 'TRP'"))[0].t;
+    const tglAset = (await db("select (date_trunc('month', $1::date) - interval '14 months' + interval '9 days')::date::text as t", [mulaiTrp]))[0].t;
+    const lamaAset = (await db(`select count(*)::int as n from generate_series(1, 24) i
+      where (date_trunc('month', $1::date) + make_interval(months => i) - interval '1 day')::date < $2::date`, [tglAset, mulaiTrp]))[0].n;
+    const barisAset = async () => (await page.$$eval('#atDaftar tbody tr', (r) => r.map((x) => [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim()))))[0];
+    const bukaAset = async () => {
+      await page.click('#atDaftar tbody tr');
+      await page.waitForSelector('.modal h3:has-text("Aset · Rak gondola uji")');
+    };
+    await page.click('#kuTab [data-t="aset"]');
+    await page.waitForSelector('#atBaru');
+    await page.waitForSelector('#kuIsi .kosong:has-text("Belum ada aset tetap")');
+    await page.click('#atBaru');
+    await page.waitForSelector('.modal #atNama');
+    assert.deepStrictEqual(await page.$$eval('#atAkun option', (o) => o.map((x) => x.textContent)), ['1501 · Inventaris Toko', '1502 · Renovasi Toko', '1503 · Kendaraan']);
+    assert.match(await page.textContent('#atPrev'), /Isi harga perolehan, umur manfaat, dan tanggal/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Isi nama asetnya dulu/);
+    await page.fill('#atNama', 'Rak gondola uji');
+    await page.fill('#atHarga', '12.000.000');
+    await page.fill('#atUmur', '24');
+    assert.match((await page.innerText('#atPrev')).replace(/\s+/g, ' '), /Penyusutan Rp 500\.000 per bulan selama 24 bulan \(2 tahun\)/);
+    assert.doesNotMatch(await page.textContent('#atPrev'), /Dibeli sebelum pembukuan/);
+    await page.fill('#atTgl', tglAset);
+    assert.match((await page.innerText('#atPrev')).replace(/\s+/g, ' '), new RegExp(`Dibeli sebelum pembukuan mulai .*akumulasi penyusutan ${lamaAset} bulan \\(Rp ${(lamaAset * 500000).toLocaleString('id-ID').replace(/\./g, '\\.')}\\) di Saldo awal`));
+    await page.fill('#atKet', 'Dibeli sebelum buka');
+    await shot('13m-keuangan-aset-form');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Aset tetap disimpan/);
+    await page.waitForSelector('#atDaftar tbody tr');
+    const akmAset = (await db("select coalesce(sum(nilai), 0)::float as n, count(*)::int as b from mb.aset_jadwal('TRP', mb.tgl_wib(now()))"))[0];
+    assert.ok(akmAset.b >= lamaAset && akmAset.b < 24);
+    const rpUji = (n) => `Rp ${n.toLocaleString('id-ID')}`;
+    let ba = await barisAset();
+    assert.deepStrictEqual([ba[0], ba[1], ba[3], ba[5], ba[6], ba[7], ba[8]],
+      ['Rak gondola uji Dibeli sebelum buka', 'Inventaris Toko', 'Rp 12.000.000', 'Rp 500.000', rpUji(akmAset.n), rpUji(12000000 - akmAset.n), 'Disusutkan']);
+    assert.deepStrictEqual(await page.$$eval('#kuIsi .stat .nilai', (x) => x.map((e) => e.textContent)), ['Rp 12.000.000', rpUji(akmAset.n), rpUji(12000000 - akmAset.n), 'Rp 500.000']);
+    // Pembelian "sudah dicatat" tetapi saldo awal belum memuat aset ini → pembanding buku belum cocok
+    assert.match((await page.innerText('#atCocok')).replace(/\s+/g, ' '), /Harga perolehan aset tetap Rp 12\.000\.000 .*Belum cocok/);
+    await shot('13n-keuangan-aset-tetap');
+    // Jadwal: 24 bulan, bulan sebelum pembukuan tidak dijurnal
+    await bukaAset();
+    assert.strictEqual(await page.locator('#atJadwal tbody tr').count(), 24);
+    assert.strictEqual(await page.locator('#atJadwal tbody tr:has-text("sebelum pembukuan (saldo awal)")').count(), lamaAset);
+    assert.match((await page.innerText('#atJadwal tbody tr >> nth=23')).replace(/\s+/g, ' '), /^24 .*Rp 500\.000 Rp 12\.000\.000 Rp 0/);
+    // Lepas aset: keluar dari neraca (jurnal "Aset tetap"), neraca tetap seimbang
+    await page.click('.modal-kaki button:has-text("Lepas / jual aset")');
+    await page.waitForSelector('.modal #atLepasKet');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Isi keterangannya dulu/);
+    await page.fill('#atLepasKet', 'Rusak');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Aset dilepas/);
+    await page.waitForSelector('#atDaftar tbody tr:has-text("Dilepas")');
+    assert.deepStrictEqual(await page.$$eval('#kuIsi .stat .nilai', (x) => x.map((e) => e.textContent)), ['Rp 0', 'Rp 0', 'Rp 0', 'Rp 0']);
+    await page.click('#kuTab [data-t="jurnal"]');
+    await page.selectOption('#kuSumber', 'otomatis');
+    await page.waitForSelector('#kuIsi .pill:has-text("Aset tetap")');
+    assert.match((await page.innerText('#kuIsi')).replace(/\s+/g, ' '), /ATL-\d{5} .*Pelepasan aset: Rak gondola uji/);
+    await page.click('#kuTab [data-t="neraca"]');
+    await page.waitForSelector('#kuIsi .alert:has-text("Neraca")');
+    assert.match(await page.textContent('#kuIsi .alert'), /Neraca seimbang/);
+    // Batal pelepasan → disusutkan lagi; Excel; batal aset (salah input) → jurnalnya hilang
+    await page.click('#kuTab [data-t="aset"]');
+    await page.waitForSelector('#atDaftar tbody tr:has-text("Dilepas")');
+    await bukaAset();
+    assert.strictEqual(await page.locator('.modal-kaki button:has-text("Lepas / jual aset")').count(), 0);
+    await page.click('.modal-kaki button:has-text("Batalkan pelepasan")');
+    await page.waitForSelector('.modal h3:has-text("Batalkan pelepasan aset?")');
+    await page.click('.modal-kaki .btn.primary:text-is("Batalkan pelepasan")');
+    await toastCocok(/Pelepasan dibatalkan/);
+    await page.waitForSelector('#atDaftar tbody tr:has-text("Disusutkan")');
+    const [xlsAt] = await Promise.all([page.waitForEvent('download'), page.click('#kuUnduh')]);
+    assert.match(xlsAt.suggestedFilename(), /^Aset_tetap_TRP_\d{4}-\d\d-\d\d\.xlsx$/);
+    assert.deepStrictEqual(XLSX.utils.sheet_to_json(XLSX.readFile(await xlsAt.path()).Sheets['Aset tetap'], { header: 1 }).slice(1).map((x) => [x[0], x[1], x[3], x[5], x[6], x[8], x[10]]),
+      [['Rak gondola uji', 'Inventaris Toko', 12000000, 24, 500000, akmAset.n, 'Disusutkan']]);
+    await bukaAset();
+    await page.click('.modal-kaki button:has-text("Batalkan aset")');
+    await page.fill('#apAlasan', 'Uji selesai');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/Aset dibatalkan/);
+    await page.waitForSelector('#atDaftar tbody tr:has-text("Dibatalkan")');
+    await tungguDb("select count(*)::int from aset_tetap where dibatalkan_at is null", [0]);
+    assert.deepStrictEqual(await db("select count(*)::int as n from mb.jurnal_baris_toko('TRP', mb.tgl_wib(now())) where sumber = 'aset'"), [{ n: 0 }]);
+    ok('keuangan aset tetap (owner): tambah aset dengan pratinjau penyusutan (petunjuk saldo awal untuk aset lama), daftar & ringkasan = hitungan database, pembanding buku, jadwal per bulan, lepas aset (jurnal Aset tetap, neraca seimbang), batal pelepasan, Excel, batal aset');
 
     // Keuangan → Persediaan (owner): hitungan nilai stok & HPP, harga pokok per barang, surat jalan faktur, jurnal HPP otomatis
     const hariDb = (await db('select mb.tgl_wib(now())::text as h'))[0].h;

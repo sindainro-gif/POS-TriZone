@@ -3427,7 +3427,7 @@ async function hAsisten(el) {
 // ---------------------------------------------------------------- Keuangan (uji coba Pamulang)
 // Neraca, Laba Rugi, Jurnal, Buku Besar, Bank, Faktur & Pembayaran, Persediaan, dan saldo awal. Jurnal penjualan, deposit pesanan,
 // mutasi bank, faktur, pembayaran, dan HPP (bila dinyalakan owner) dihitung otomatis; jurnal manual dan saldo awal disimpan. Owner & admin kantor; saldo awal, pengaturan, batal jurnal / upload: owner.
-const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], faktur: ['info', 'Faktur pemasok'], pembayaran: ['info', 'Bayar pemasok'], persediaan: ['info', 'HPP & persediaan'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
+const SUMBER_JURNAL = { penjualan: ['info', 'Penjualan'], pesanan: ['info', 'Deposit pesanan'], bank: ['info', 'Mutasi bank'], faktur: ['info', 'Faktur pemasok'], pembayaran: ['info', 'Bayar pemasok'], persediaan: ['info', 'HPP & persediaan'], aset: ['info', 'Aset tetap'], memorial: ['', 'Manual'], saldo_awal: ['ok', 'Saldo awal'] };
 // Rekening bank toko (akun) dan rupiah dengan sen untuk mutasi bank
 const REK_BANK = [['1103', 'BCA'], ['1104', 'BTN']];
 const rpSen = (v) => (v === null || v === undefined || v === '' ? '-' : `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(v))}`);
@@ -3458,10 +3458,10 @@ async function hKeuangan(el) {
   const labelToko = () => `${f.toko} ${info().nama}`;
   const akunNama = (k) => { const a = akunList.find((x) => x.kode === k); return a ? a.nama : k; };
   const TAB = isAR() ? [['faktur', 'Faktur & Pembayaran']]
-    : [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['faktur', 'Faktur & Pembayaran'], ['persediaan', 'Persediaan'], ['pengaturan', 'Saldo awal & pengaturan']];
+    : [['neraca', 'Neraca'], ['labarugi', 'Laba Rugi'], ['jurnal', 'Jurnal'], ['bukubesar', 'Buku Besar'], ['bank', 'Bank'], ['faktur', 'Faktur & Pembayaran'], ['persediaan', 'Persediaan'], ['aset', 'Aset Tetap'], ['pengaturan', 'Saldo awal & pengaturan']];
 
   el.innerHTML = `${head('Keuangan', isAR() ? 'Faktur pemasok dari Accurate, pembayaran ke pemasok, dan pembagiannya ke faktur.'
-    : 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone, mutasi bank, faktur & pembayaran pemasok, serta HPP & nilai persediaan dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
+    : 'Neraca, laba rugi, jurnal, dan buku besar per toko. Penjualan dan deposit pesanan dari Trizone, mutasi bank, faktur & pembayaran pemasok, HPP & nilai persediaan, serta penyusutan aset tetap dijurnal otomatis; transaksi lain dicatat lewat jurnal manual.',
     `<select id="kuToko" aria-label="Toko">${daftar.map((t) => `<option value="${esc(t.kode_toko)}" ${t.kode_toko === f.toko ? 'selected' : ''}>${esc(t.kode_toko)} · ${esc(t.nama)}</option>`).join('')}</select>`)}
     ${tabs('kuTab', TAB, f.tab)}
     <div id="kuInfo"></div>
@@ -3498,7 +3498,7 @@ async function hKeuangan(el) {
       k.innerHTML = `${cekNol()}${kontrolPeriode()}${tombolUnduh}`;
       pasangPeriode(el, muat);
     } else if (f.tab === 'jurnal') {
-      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank, faktur, HPP)</option>
+      k.innerHTML = `<select id="kuSumber" aria-label="Jenis jurnal"><option value="">Semua jurnal</option><option value="otomatis">Otomatis (penjualan, deposit, bank, faktur, HPP, aset tetap)</option>
           <option value="manual">Manual &amp; saldo awal</option></select>${kontrolPeriode()}<button class="btn sm primary" id="kuBaru">Jurnal manual baru</button>${tombolUnduh}`;
       $('#kuSumber', el).value = f.sumber;
       $('#kuSumber', el).addEventListener('change', (e) => { f.sumber = e.target.value; muat(); });
@@ -3526,6 +3526,11 @@ async function hKeuangan(el) {
       kontrolFaktur(k);
     } else if (f.tab === 'persediaan') {
       kontrolPersediaan(k);
+    } else if (f.tab === 'aset') {
+      k.innerHTML = `<span class="muted small">Per</span><input type="date" id="atPer" value="${esc(f.per)}" aria-label="Per tanggal">
+        <button class="btn sm primary" id="atBaru">Tambah aset</button>${tombolUnduh}`;
+      $('#atPer', el).addEventListener('change', (e) => { f.per = e.target.value || hariIni(); muat(); });
+      $('#atBaru', el).addEventListener('click', () => formAset());
     } else {
       k.innerHTML = '';
     }
@@ -3552,6 +3557,7 @@ async function hKeuangan(el) {
       else if (f.tab === 'bank') await muatBank(box, masih);
       else if (f.tab === 'faktur') await muatFaktur(box, masih);
       else if (f.tab === 'persediaan') await muatPersediaan(box, masih);
+      else if (f.tab === 'aset') await muatAset(box, masih);
       else await muatPengaturan(box, masih);
     } catch (e) { if (masih()) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
   }
@@ -4599,6 +4605,181 @@ async function hKeuangan(el) {
   const SUMBER_HARGA = { faktur: ['ok', 'Faktur'], pricelist: ['warn', 'Pricelist kantor'], tanpa_harga: ['bad', 'Tanpa harga'] };
   const labelBulan = (b) => (b.akhir_bulan ? new Date(`${b.tanggal}T00:00:00Z`).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })
     : `${fmtTgl(b.dari)} – ${fmtTgl(b.tanggal)} (sementara)`);
+
+  // ---------------------------------------------------------------- Aset tetap & penyusutan
+  // Penyusutan garis lurus per bulan, dihitung database (migrasi 39): (harga − nilai sisa) ÷ umur, mulai bulan perolehan,
+  // dijurnal otomatis tiap akhir bulan. Hitungan di form hanya pratinjau.
+  const BAYAR_ASET = [['', 'Sudah dicatat (mutasi bank, jurnal manual, atau saldo awal)'], ['1101', 'Kas Besar (tunai)'], ['3101', 'Dibayar kantor pusat']];
+  const namaBulanIso = (t) => new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${t}T00:00:00Z`));
+  const akhirBulanKe = (t, n) => { const d = new Date(`${t}T00:00:00Z`); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n + 1, 0)).toISOString().slice(0, 10); };
+  const umurTeks = (b) => { const th = Math.floor(b / 12); const bl = b % 12; return [th ? `${th} tahun` : '', bl ? `${bl} bulan` : ''].filter(Boolean).join(' ') || '0 bulan'; };
+  const dimilikiAset = (a, per) => !a.dibatalkan_at && a.tanggal_perolehan <= per && !(a.tanggal_lepas && a.tanggal_lepas <= per);
+  const statusAset = (a, per) => (a.dibatalkan_at ? ['bad', 'Dibatalkan']
+    : a.tanggal_lepas && a.tanggal_lepas <= per ? ['warn', `Dilepas ${fmtTgl(a.tanggal_lepas)}`]
+      : a.tanggal_perolehan > per ? ['', 'Belum dimiliki']
+        : a.bulan_jalan >= a.umur_bulan ? ['ok', 'Habis disusutkan'] : ['info', 'Disusutkan']);
+
+  async function muatAset(box, masih) {
+    const per = f.per;
+    $('#kuJudul', el).textContent = `Aset tetap & penyusutan ${labelToko()}`;
+    const d = await rpc('keuangan_aset', { p_kode_toko: f.toko, p_per: per });
+    if (!masih()) return;
+    const milik = d.aset.filter((a) => dimilikiAset(a, per));
+    const jml = (k) => milik.reduce((t, a) => t + Number(a[k]), 0);
+    const harga = jml('harga');
+    const akm = jml('akumulasi');
+    const perBulan = milik.filter((a) => a.bulan_jalan < a.umur_bulan).reduce((t, a) => t + Number(a.per_bulan), 0);
+    const sebelum = jml('sebelum_mulai');
+    $('#kuSub', el).textContent = `per ${fmtTgl(per)} · ${num(milik.length)} aset · pembukuan mulai ${fmtTgl(d.tanggal_mulai)}`;
+    const stat = [
+      ['Harga perolehan', rp(harga), `${num(milik.length)} aset yang dimiliki`],
+      ['Akumulasi penyusutan', rp(akm), 'sampai akhir bulan terakhir yang sudah lewat'],
+      ['Nilai buku', rp(harga - akm), 'harga perolehan − akumulasi'],
+      ['Penyusutan per bulan', rp(perBulan), 'aset yang masih disusutkan'],
+    ].map(([l, v, t]) => `<div class="card stat" style="margin:0"><div class="label">${l}</div><div class="nilai">${v}</div><div class="sub">${t}</div></div>`).join('');
+    const sH = Number(d.buku_harga) - harga;
+    const sA = Number(d.buku_akumulasi) - akm;
+    const pil = (n) => (Math.abs(n) < 0.5 ? '<span class="pill ok">Cocok</span>' : '<span class="pill warn">Belum cocok</span>');
+    const baris = (a) => {
+      const st = statusAset(a, per);
+      const ada = dimilikiAset(a, per);
+      return `<tr class="klik" data-aset="${a.id}" tabindex="0"${a.dibatalkan_at ? ' style="opacity:.6"' : ''}>
+        <td><b>${esc(a.nama)}</b>${a.keterangan ? `<div class="muted small">${esc(a.keterangan)}</div>` : ''}</td>
+        <td>${esc(a.akun_nama)}</td><td>${esc(fmtTgl(a.tanggal_perolehan))}</td><td class="num">${rpSen(a.harga)}</td>
+        <td class="num">${num(a.umur_bulan)} bln<div class="muted small">s.d. ${esc(namaBulanIso(a.selesai))}</div></td>
+        <td class="num">${a.dibatalkan_at ? '' : rpSen(a.per_bulan)}</td><td class="num">${ada ? rpSen(a.akumulasi) : ''}</td>
+        <td class="num">${ada ? `<b>${rpSen(Number(a.harga) - Number(a.akumulasi))}</b>` : ''}</td>
+        <td><span class="pill ${st[0]}">${esc(st[1])}</span>${a.dibatalkan_at && a.alasan_batal ? `<div class="muted small">${esc(a.alasan_batal)}</div>` : ''}</td></tr>`;
+    };
+    box.innerHTML = `<div class="grid g4" style="margin-bottom:14px">${stat}</div>
+      ${d.aset.length ? `<div class="tbl-wrap"><table class="tbl" id="atDaftar"><thead><tr><th>Aset</th><th>Jenis</th><th>Tgl perolehan</th><th class="num">Harga perolehan</th>
+          <th class="num">Umur</th><th class="num">Penyusutan / bulan</th><th class="num">Akumulasi</th><th class="num">Nilai buku</th><th>Status</th></tr></thead>
+          <tbody>${d.aset.map(baris).join('')}</tbody></table></div>`
+    : '<div class="kosong">Belum ada aset tetap. Klik <b>Tambah aset</b> untuk mencatat inventaris, renovasi, atau kendaraan toko.</div>'}
+      <p class="muted small">Penyusutan garis lurus: (harga perolehan − nilai sisa) ÷ umur dalam bulan, mulai bulan perolehan. Dijurnal otomatis tiap <b>akhir bulan</b>
+        (Penyusutan / Akumulasi Penyusutan) sejak pembukuan mulai; bulan berjalan baru masuk di akhir bulan. Klik satu aset untuk jadwalnya.</p>
+      <div class="card" style="margin:14px 0 0;max-width:760px"><h3 style="margin-top:0">Cocokkan dengan buku</h3><table class="tbl" id="atCocok"><thead><tr><th></th>
+          <th class="num">Daftar aset</th><th class="num">Di neraca</th><th class="num">Selisih</th></tr></thead><tbody>
+        <tr><td>Harga perolehan aset tetap</td><td class="num">${rp(harga)}</td><td class="num">${rp(d.buku_harga)}</td><td class="num">${rp(sH)} ${pil(sH)}</td></tr>
+        <tr><td>Akumulasi penyusutan</td><td class="num">${rp(akm)}</td><td class="num">${rp(d.buku_akumulasi)}</td><td class="num">${rp(sA)} ${pil(sA)}</td></tr></tbody></table>
+        <p class="muted small" style="margin-bottom:0">Aset yang dibeli sebelum pembukuan mulai: harga perolehan dan akumulasi penyusutan sampai sebelum mulai
+          (${rp(sebelum)}) diisi di tab <b>Saldo awal &amp; pengaturan</b>. Pembelian sesudahnya yang "sudah dicatat" harus memakai akun aset tetap di mutasi bank / jurnal manual.</p></div>`;
+    const buka = (tr) => { const a = d.aset.find((x) => String(x.id) === tr.dataset.aset); if (a) detailAset(a, d); };
+    box.querySelectorAll('tr[data-aset]').forEach((tr) => {
+      tr.addEventListener('click', () => buka(tr));
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') buka(tr); });
+    });
+    unduh = () => unduhXlsxAoa(`Aset_tetap_${f.toko}_${per}.xlsx`, [['Aset tetap', [
+      ['Nama', 'Jenis', 'Tanggal perolehan', 'Harga perolehan', 'Nilai sisa', 'Umur (bulan)', 'Penyusutan per bulan', 'Selesai disusutkan', 'Akumulasi', 'Nilai buku', 'Status', 'Keterangan'],
+      ...d.aset.map((a) => { const ada = dimilikiAset(a, per); return [a.nama, a.akun_nama, a.tanggal_perolehan, Number(a.harga), Number(a.nilai_sisa), a.umur_bulan, Number(a.per_bulan), a.selesai,
+        ada ? Number(a.akumulasi) : null, ada ? Number(a.harga) - Number(a.akumulasi) : null, statusAset(a, per)[1], a.keterangan || '']; })]]]);
+  }
+
+  function formAset() {
+    const jenis = akunList.filter((a) => a.kelompok === 'Aset Tidak Lancar' && a.saldo_normal === 'D');
+    const mulai = info().tanggal_mulai;
+    modal({
+      judul: `Tambah aset tetap · ${labelToko()}`, lebar: true,
+      isi: `<div class="form">
+        <label class="f">Nama aset<input id="atNama" placeholder="mis. Rak gondola 10 unit, AC 1 PK, renovasi lantai" autocomplete="off"></label>
+        <div class="grid g2"><label class="f">Jenis aset<select id="atAkun">${jenis.map((a) => `<option value="${esc(a.kode)}">${esc(a.kode)} · ${esc(a.nama)}</option>`).join('')}</select></label>
+          <label class="f">Tanggal perolehan<input type="date" id="atTgl" value="${esc(hariIni())}" max="${esc(hariIni())}"></label></div>
+        <div class="grid g2"><label class="f">Harga perolehan (Rp)<input id="atHarga" inputmode="decimal" autocomplete="off"></label>
+          <label class="f">Umur manfaat (bulan)<input id="atUmur" inputmode="numeric" value="48" autocomplete="off"></label></div>
+        <div class="grid g2"><label class="f">Nilai sisa di akhir umur (Rp, boleh kosong)<input id="atSisa" inputmode="decimal" autocomplete="off"></label>
+          <label class="f">Pembelian dibayar dari<select id="atBayar">${BAYAR_ASET.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label></div>
+        <label class="f">Keterangan (boleh kosong)<input id="atKet" autocomplete="off"></label>
+        <div class="alert" id="atPrev"></div></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Simpan aset', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        const harga = bacaIsian($('#atHarga', m).value);
+        const sisa = $('#atSisa', m).value.trim() ? bacaIsian($('#atSisa', m).value) : 0;
+        const umur = Number($('#atUmur', m).value.trim());
+        if (!$('#atNama', m).value.trim()) { toast('Isi nama asetnya dulu.', 'bad'); return; }
+        if (!(harga > 0)) { toast('Isi harga perolehan.', 'bad'); return; }
+        if (Number.isNaN(sisa)) { toast('Nilai sisa bukan angka.', 'bad'); return; }
+        if (!Number.isInteger(umur) || umur < 1) { toast('Umur manfaat diisi dalam bulan, mis. 48.', 'bad'); return; }
+        await rpc('keuangan_aset_simpan', { p_kode_toko: f.toko, p_data: { nama: $('#atNama', m).value, akun: $('#atAkun', m).value, tanggal_perolehan: $('#atTgl', m).value,
+          harga, nilai_sisa: sisa, umur_bulan: umur, akun_bayar: $('#atBayar', m).value, keterangan: $('#atKet', m).value } });
+        tutup(); toast('Aset tetap disimpan.', 'ok'); muat();
+      } }],
+      onBuka: (m) => {
+        const prev = () => {
+          const harga = bacaIsian($('#atHarga', m).value);
+          const sisa = $('#atSisa', m).value.trim() ? bacaIsian($('#atSisa', m).value) : 0;
+          const umur = Number($('#atUmur', m).value.trim());
+          const tgl = $('#atTgl', m).value;
+          const box = $('#atPrev', m);
+          if (!(harga > 0) || Number.isNaN(sisa) || sisa < 0 || sisa >= harga || !Number.isInteger(umur) || umur < 1 || umur > 600 || !tgl) {
+            box.innerHTML = '<span class="muted">Isi harga perolehan, umur manfaat, dan tanggal untuk melihat hitungan penyusutannya.</span>';
+            return;
+          }
+          const per = Math.floor(((harga - sisa) / umur) * 100 + 1e-6) / 100;
+          const lama = tgl < mulai ? Array.from({ length: umur }, (_, i) => akhirBulanKe(tgl, i)).filter((t) => t < mulai).length : 0;
+          box.innerHTML = `Penyusutan <b>${rpSen(per)}</b> per bulan selama ${num(umur)} bulan (${esc(umurTeks(umur))}), dari <b>${esc(namaBulanIso(tgl))}</b> sampai <b>${esc(namaBulanIso(akhirBulanKe(tgl, umur - 1)))}</b>.
+            ${tgl < mulai ? `<div style="margin-top:6px">Dibeli sebelum pembukuan mulai (${esc(fmtTgl(mulai))}): pilih "Sudah dicatat", lalu masukkan harga perolehan dan akumulasi penyusutan
+              ${num(lama)} bulan (<b>${rpSen(lama >= umur ? harga - sisa : per * lama)}</b>) di Saldo awal.</div>` : ''}`;
+        };
+        ['atHarga', 'atSisa', 'atUmur', 'atTgl'].forEach((id) => $(`#${id}`, m).addEventListener('input', prev));
+        prev();
+      },
+    });
+  }
+
+  async function detailAset(a, d) {
+    let jadwal;
+    try { jadwal = await rpc('keuangan_aset_jadwal', { p_aset_id: a.id }); } catch (e) { toast(pesanError(e), 'bad'); return; }
+    const st = statusAset(a, d.per);
+    const bayar = (BAYAR_ASET.find(([k]) => k === (a.akun_bayar || '')) || ['', a.akun_bayar])[1];
+    const m = modal({
+      judul: `Aset · ${a.nama}`, lebar: true,
+      isi: `<table class="tbl" style="margin-bottom:12px"><tbody>
+          <tr><td>Jenis · status</td><td><b>${esc(a.akun_nama)}</b> · <span class="pill ${st[0]}">${esc(st[1])}</span></td></tr>
+          <tr><td>Tanggal perolehan · dibayar dari</td><td>${esc(fmtTgl(a.tanggal_perolehan))} · ${esc(bayar)}</td></tr>
+          <tr><td>Harga perolehan · nilai sisa</td><td><b>${rpSen(a.harga)}</b> · ${rpSen(a.nilai_sisa)}</td></tr>
+          <tr><td>Umur manfaat · penyusutan per bulan</td><td>${num(a.umur_bulan)} bulan (${esc(umurTeks(a.umur_bulan))}) · <b>${rpSen(a.per_bulan)}</b></td></tr>
+          ${a.keterangan ? `<tr><td>Keterangan</td><td>${esc(a.keterangan)}</td></tr>` : ''}
+          ${a.tanggal_lepas ? `<tr><td>Dilepas</td><td>${esc(fmtTgl(a.tanggal_lepas))} · ${esc(a.keterangan_lepas || '')}</td></tr>` : ''}
+          ${a.dibatalkan_at ? `<tr><td>Dibatalkan</td><td>${esc(fmtWaktu(a.dibatalkan_at))} · ${esc(a.alasan_batal || '')}</td></tr>` : ''}
+          <tr><td>Dicatat</td><td>${esc(a.dibuat_oleh || '-')} · ${esc(fmtWaktu(a.dibuat_at))}</td></tr>
+        </tbody></table>
+        <h3 style="margin:0 0 6px">Jadwal penyusutan</h3>
+        ${jadwal.length ? `<div class="tbl-wrap" style="max-height:280px;overflow:auto"><table class="tbl" id="atJadwal"><thead><tr><th>Bulan ke</th><th>Akhir bulan</th><th class="num">Penyusutan</th>
+            <th class="num">Akumulasi</th><th class="num">Nilai buku</th><th></th></tr></thead><tbody>
+          ${jadwal.map((j) => `<tr${j.tanggal > d.per ? ' style="opacity:.6"' : ''}><td>${num(j.bulan_ke)}</td><td>${esc(fmtTgl(j.tanggal))}</td><td class="num">${rpSen(j.nilai)}</td>
+            <td class="num">${rpSen(j.akumulasi)}</td><td class="num">${rpSen(j.nilai_buku)}</td>
+            <td>${j.dijurnal ? (j.tanggal > d.per ? '<span class="muted small">belum</span>' : '<span class="pill ok">dijurnal</span>') : '<span class="muted small">sebelum pembukuan (saldo awal)</span>'}</td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="kosong">Tidak ada penyusutan (aset dibatalkan, atau dilepas di bulan perolehannya).</div>'}`,
+      aksi: [{ label: 'Tutup' },
+        ...(!a.dibatalkan_at && !a.tanggal_lepas ? [{ label: 'Lepas / jual aset', onClick: ({ tutup }) => { tutup(); formLepasAset(a); } }] : []),
+        ...(!a.dibatalkan_at && a.tanggal_lepas && isOwnerKeuangan() ? [{ label: 'Batalkan pelepasan', onClick: async ({ tutup }) => {
+          const ok = await konfirmasi('Batalkan pelepasan aset?', `<b>${esc(a.nama)}</b> kembali tercatat sebagai aset dan disusutkan lagi.`, 'Batalkan pelepasan');
+          if (!ok) return;
+          await rpc('keuangan_aset_lepas', { p_aset_id: a.id, p_tanggal: null, p_keterangan: null });
+          tutup(); toast('Pelepasan dibatalkan.'); muat();
+        } }] : []),
+        ...(!a.dibatalkan_at && isOwnerKeuangan() ? [{ label: 'Batalkan aset', kelas: 'danger', onClick: ({ tutup }) => {
+          tutup();
+          mintaAlasan('Batalkan aset', `<b>${esc(a.nama)}</b> dikeluarkan dari daftar dan semua jurnal penyusutannya hilang dari laporan. Pakai ini untuk salah input;
+            aset yang dijual / rusak memakai <b>Lepas / jual aset</b>.`, 'Batalkan aset', (alasan) => rpc('keuangan_aset_batal', { p_aset_id: a.id, p_alasan: alasan }), 'Aset dibatalkan.');
+        } }] : [])],
+    });
+    return m;
+  }
+
+  function formLepasAset(a) {
+    modal({
+      judul: `Lepas / jual aset · ${a.nama}`,
+      isi: `<p style="margin-top:0">Aset berhenti disusutkan mulai bulan pelepasan dan dikeluarkan dari neraca. Nilai bukunya dicatat ke <b>Rugi Pelepasan Aset</b>.
+          Bila aset dijual, catat uang yang diterima lewat jurnal manual: Kas / Bank (debit) ke Rugi Pelepasan Aset (kredit).</p>
+        <div class="form"><label class="f">Tanggal pelepasan<input type="date" id="atLepasTgl" value="${esc(hariIni())}" max="${esc(hariIni())}"></label>
+          <label class="f">Keterangan<input id="atLepasKet" placeholder="mis. dijual, rusak, dibuang" autocomplete="off"></label></div>`,
+      aksi: [{ label: 'Batal' }, { label: 'Lepas aset', kelas: 'primary', onClick: async ({ tutup, el: m }) => {
+        if (!$('#atLepasKet', m).value.trim()) { toast('Isi keterangannya dulu.', 'bad'); return; }
+        await rpc('keuangan_aset_lepas', { p_aset_id: a.id, p_tanggal: $('#atLepasTgl', m).value, p_keterangan: $('#atLepasKet', m).value });
+        tutup(); toast('Aset dilepas.'); muat();
+      } }],
+    });
+  }
 
   function kontrolPersediaan(k) {
     k.innerHTML = `<select id="psLihat" aria-label="Tampilan"><option value="ringkas">Ringkasan & HPP per bulan</option><option value="barang">Harga pokok per barang</option>

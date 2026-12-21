@@ -249,7 +249,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'migrations/20261221000038_keuangan_pembulatan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'migrations/20261221000038_keuangan_pembulatan.sql', 'migrations/20261221000039_keuangan_aset_tetap.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1854,6 +1854,125 @@ function fileAccurate() {
   assert.strictEqual(pembulatanAktif().length, 1);
   assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
   ok('pembulatan sisa faktur: akun 4203 Pembulatan, hanya sisa kecil dari faktur yang sudah dibayar, "bulatkan" saat membagi (satu transaksi) atau tombol sendiri, jurnal Utang Usaha / Pembulatan, neraca seimbang, batal pembagian = pembulatan ikut batal, hak akses');
+  }
+
+  // ---------------------------------------------------------------- Keuangan: aset tetap & penyusutan (migrasi 39)
+  {
+  const hariIniKu = q('select mb.tgl_wib(now())');
+  const iso = (d) => d.toISOString().slice(0, 10);
+  // akhir bulan ke-n sesudah bulan tanggal s (n = 0: bulan itu sendiri)
+  const akhirBulan = (s, n = 0) => { const d = new Date(`${s}T00:00:00Z`); return iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n + 1, 0))); };
+  // banyaknya bulan penyusutan (perolehan p, umur u) yang akhir bulannya di antara dari..sampai dan sebelum tanggal lepas
+  const bulanSusut = (p, u, dari, sampai, lepas) => Array.from({ length: u }, (_, i) => akhirBulan(p, i))
+    .filter((t) => t >= dari && t <= sampai && (!lepas || t < lepas)).length;
+  const perJauh = akhirBulan(hariKu, 3);
+  const daftarAset = (uid = ADMIN, per = perJauh) => ku(uid, 'keuangan_aset', "'TRP'", `'${per}'`);
+  const simpanAset = (uid, d, toko = 'TRP') => Number(sebagai(uid, `select public.keuangan_aset_simpan('${toko}', ${lit(d)})`));
+  const lepasAset = (uid, id, tgl, ket) => sebagai(uid, `select public.keuangan_aset_lepas(${id}, ${tgl ? `'${tgl}'` : 'null'}, ${ket === null ? 'null' : `'${ket}'`})`);
+  const batalAset = (uid, id, alasan) => sebagai(uid, `select public.keuangan_aset_batal(${id}, '${alasan}')`);
+  const nerJauh = () => { const n = ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${perJauh}'`); return { akun: Object.fromEntries(n.akun.map((a) => [a.kode, Number(a.saldo)])), selisih: NK.susunNeraca(n).selisih }; };
+  const lrJauh = () => Object.fromEntries(ku(ADMIN, 'keuangan_laba_rugi', "'TRP'", `'${mulaiKu}'`, `'${perJauh}'`).akun.map((x) => [x.kode, Number(x.nilai)]));
+  const jurnalAset = () => ku(ADMIN, 'keuangan_jurnal', "'TRP'", `'${mulaiKu}'`, `'${perJauh}'`).filter((j) => j.sumber === 'aset');
+  const barisJ = (j) => j.baris.map((b) => [b.akun, Number(b.debit), Number(b.kredit)]).sort();
+  const beda = (a, b, kode) => r2(a[kode] - b[kode]);
+  assert.strictEqual(q("select string_agg(kode || ' ' || nama || ' ' || jenis, ', ' order by kode) from akun where kode in ('1503', '6113')"), '1503 Kendaraan aset, 6113 Rugi Pelepasan Aset biaya');
+  const n0 = nerJauh();
+  const lr0 = lrJauh();
+  const d0 = daftarAset();
+  assert.deepStrictEqual([d0.aset, d0.tanggal_mulai, d0.per], [[], mulaiKu, perJauh]);
+
+  // Hak akses & isian yang ditolak
+  const tglA = q(`select (date '${mulaiKu}' - interval '14 months')::date`);
+  const asetA = { nama: ' Rak gondola ', akun: '1501', tanggal_perolehan: tglA, harga: 12000000, umur_bulan: 24, keterangan: 'beli sebelum buka' };
+  assert.throws(() => simpanAset(UAR, asetA), /owner dan admin kantor/);
+  assert.throws(() => simpanAset(PEMILIK_MLG, asetA), /owner dan admin kantor/);
+  assert.throws(() => daftarAset(UAR), /owner dan admin kantor/);
+  assert.throws(() => simpanAset(ADMIN, asetA, 'ZZZ'), /belum aktif/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, nama: ' ' }), /Nama aset/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, akun: '1101' }), /Pilih jenis aset/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, akun: '1509' }), /Pilih jenis aset/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, tanggal_perolehan: hariKu }), /belum terjadi/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, harga: 0 }), /Harga perolehan/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, nilai_sisa: 12000000 }), /Nilai sisa/);
+  for (const u of [0, 2.5, 601]) assert.throws(() => simpanAset(ADMIN, { ...asetA, umur_bulan: u }), /1 sampai 600/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, akun_bayar: '1103' }), /tidak dikenal/);
+  assert.throws(() => simpanAset(ADMIN, { ...asetA, akun_bayar: '1101' }), /sebelum tanggal mulai pembukuan/);
+
+  // Aset A: dibeli 14 bulan sebelum pembukuan (pembelian tidak dijurnal), Rp 12 juta ÷ 24 bulan = Rp 500.000 per bulan
+  const idA = simpanAset(ADMIN, asetA);
+  const jurnalA = bulanSusut(tglA, 24, mulaiKu, perJauh);
+  assert.ok(jurnalA >= 3 && jurnalA < 24);
+  const dA = daftarAset();
+  const a1 = dA.aset[0];
+  assert.deepStrictEqual([a1.id, a1.nama, a1.akun_nama, a1.akun_bayar, Number(a1.per_bulan), a1.selesai, a1.bulan_jalan, Number(a1.akumulasi), Number(a1.sebelum_mulai), a1.dibuat_oleh !== null],
+    [idA, 'Rak gondola', 'Inventaris Toko', null, 500000, akhirBulan(tglA, 23), bulanSusut(tglA, 24, '0000', perJauh), bulanSusut(tglA, 24, '0000', perJauh) * 500000,
+      bulanSusut(tglA, 24, '0000', sebelumKu) * 500000, true]);
+  assert.strictEqual(r2(Number(dA.buku_akumulasi) - Number(d0.buku_akumulasi)), jurnalA * 500000);
+  assert.strictEqual(Number(dA.buku_harga), Number(d0.buku_harga));
+  const nA = nerJauh();
+  const lrA = lrJauh();
+  assert.deepStrictEqual([beda(nA.akun, n0.akun, '1509'), beda(nA.akun, n0.akun, '1501'), beda(lrA, lr0, '6109'), nA.selisih], [jurnalA * 500000, 0, jurnalA * 500000, 0]);
+  const jA = jurnalAset();
+  assert.strictEqual(jA.length, jurnalA);
+  const bulanMulai = akhirBulan(tglA, Array.from({ length: 24 }, (_, i) => akhirBulan(tglA, i)).findIndex((t) => t >= mulaiKu));
+  assert.deepStrictEqual([jA[0].tanggal, jA[0].rujukan, jA[0].jurnal_id, barisJ(jA[0])],
+    [bulanMulai, `SST-${bulanMulai.slice(0, 4)}${bulanMulai.slice(5, 7)}`, null, [['1509', 0, 500000], ['6109', 500000, 0]]]);
+  assert.match(jA[0].baris[0].keterangan, /^Penyusutan aset tetap /);
+  // Per tanggal sebelum akhir bulan berjalan: bulan itu belum disusutkan
+  assert.strictEqual(daftarAset(ADMIN, hariIniKu).aset[0].bulan_jalan, bulanSusut(tglA, 24, '0000', hariIniKu));
+  // Jadwal: 24 bulan, akumulasi akhir = harga, bulan sebelum pembukuan tidak dijurnal
+  const jdA = ku(ADMIN, 'keuangan_aset_jadwal', idA);
+  assert.deepStrictEqual([jdA.length, jdA[0].tanggal, jdA[0].dijurnal, Number(jdA[23].akumulasi), Number(jdA[23].nilai_buku), jdA[23].dijurnal, jdA.filter((x) => x.dijurnal)[0].tanggal],
+    [24, akhirBulan(tglA), false, 12000000, 0, true, bulanMulai]);
+  assert.throws(() => ku(UAR, 'keuangan_aset_jadwal', idA), /owner dan admin kantor/);
+
+  // Aset B: dibeli tunai pada hari pertama pembukuan, ada nilai sisa & pecahan → bulan terakhir mengambil sisa pembagian
+  const idB = simpanAset(OWNER, { nama: 'Motor antar', akun: '1503', tanggal_perolehan: mulaiKu, harga: 3600000.5, nilai_sisa: 600000, umur_bulan: 36, akun_bayar: '1101' });
+  const jdB = ku(ADMIN, 'keuangan_aset_jadwal', idB);
+  assert.deepStrictEqual([jdB.length, Number(jdB[0].nilai), Number(jdB[35].nilai), Number(jdB[35].akumulasi), Number(jdB[35].nilai_buku), jdB[0].dijurnal],
+    [36, 83333.34, r2(3000000.5 - 83333.34 * 35), 3000000.5, 600000, true]);
+  const jurnalB = bulanSusut(mulaiKu, 36, mulaiKu, perJauh);
+  const nB = nerJauh();
+  assert.deepStrictEqual([beda(nB.akun, nA.akun, '1503'), beda(nB.akun, nA.akun, '1101'), beda(nB.akun, nA.akun, '1509'), nB.selisih], [3600000.5, -3600000.5, r2(jurnalB * 83333.34), 0]);
+  const jBeli = jurnalAset().find((j) => j.rujukan === `AT-${String(idB).padStart(5, '0')}`);
+  assert.deepStrictEqual([jBeli.tanggal, barisJ(jBeli), jBeli.baris[0].keterangan], [mulaiKu, [['1101', 0, 3600000.5], ['1503', 3600000.5, 0]], 'Perolehan aset: Motor antar']);
+  const dB = daftarAset();
+  assert.strictEqual(r2(Number(dB.buku_harga) - Number(d0.buku_harga)), 3600000.5);
+  assert.deepStrictEqual(dB.aset.map((x) => x.id), [idA, idB]);
+
+  // Pelepasan: berhenti disusutkan mulai bulan itu; akumulasi & harga keluar dari neraca, nilai buku menjadi rugi pelepasan
+  assert.throws(() => lepasAset(UAR, idB, hariIniKu, 'Dijual'), /owner dan admin kantor/);
+  assert.throws(() => lepasAset(ADMIN, idB, hariKu, 'Dijual'), /belum terjadi/);
+  assert.throws(() => lepasAset(ADMIN, idB, sebelumKu, 'Dijual'), /sebelum tanggal perolehan/);
+  assert.throws(() => lepasAset(ADMIN, idA, sebelumKu, 'Dijual'), /sebelum tanggal mulai pembukuan/);
+  assert.throws(() => lepasAset(ADMIN, idB, hariIniKu, ' '), /Keterangan pelepasan/);
+  assert.throws(() => lepasAset(OWNER, idB, null, null), /belum dilepas/);
+  lepasAset(ADMIN, idB, hariIniKu, 'Dijual');
+  const akmB = r2(bulanSusut(mulaiKu, 36, mulaiKu, perJauh, hariIniKu) * 83333.34);
+  const nL = nerJauh();
+  const lrL = lrJauh();
+  assert.deepStrictEqual([beda(nL.akun, nA.akun, '1503'), beda(nL.akun, nA.akun, '1509'), beda(nL.akun, nA.akun, '1101'), beda(lrL, lrA, '6109'), beda(lrL, lrA, '6113'), nL.selisih],
+    [0, 0, -3600000.5, akmB, r2(3600000.5 - akmB), 0]);
+  const jLepas = jurnalAset().find((j) => j.rujukan === `ATL-${String(idB).padStart(5, '0')}`);
+  assert.deepStrictEqual([jLepas.tanggal, barisJ(jLepas).filter((b) => b[0] !== '1509')], [hariIniKu, [['1503', 0, 3600000.5], ['6113', r2(3600000.5 - akmB), 0]]]);
+  const bL = daftarAset().aset.find((x) => x.id === idB);
+  assert.deepStrictEqual([bL.tanggal_lepas, bL.keterangan_lepas, Number(bL.akumulasi)], [hariIniKu, 'Dijual', akmB]);
+  assert.throws(() => lepasAset(ADMIN, idB, hariIniKu, 'Dijual'), /sudah dilepas/);
+  // Batal pelepasan hanya owner: aset kembali disusutkan
+  assert.throws(() => lepasAset(ADMIN, idB, null, null), /Hanya owner/);
+  lepasAset(OWNER, idB, null, null);
+  assert.deepStrictEqual(nerJauh(), nB);
+
+  // Batal aset (salah input) hanya owner, dengan alasan: semua jurnalnya hilang dari laporan
+  assert.throws(() => batalAset(ADMIN, idB, 'salah'), /Hanya owner/);
+  assert.throws(() => batalAset(OWNER, idB, ' '), /Alasan pembatalan/);
+  batalAset(OWNER, idB, 'salah input');
+  assert.deepStrictEqual(nerJauh(), nA);
+  assert.throws(() => batalAset(OWNER, idB, 'lagi'), /sudah dibatalkan/);
+  assert.throws(() => lepasAset(ADMIN, idB, hariIniKu, 'Dijual'), /sudah dibatalkan/);
+  const bX = daftarAset().aset.find((x) => x.id === idB);
+  assert.deepStrictEqual([bX.alasan_batal, Number(bX.akumulasi), bX.bulan_jalan, jurnalAset().length], ['salah input', 0, 0, jurnalA]);
+  ok('aset tetap & penyusutan: garis lurus per bulan mulai bulan perolehan (bulan terakhir mengambil sisa pembagian, nilai sisa), jurnal Penyusutan / Akumulasi per akhir bulan sejak pembukuan, perolehan tunai dijurnal & yang sudah dicatat tidak, pelepasan → rugi pelepasan, batal pelepasan & batal aset (owner), pembanding saldo buku, isian & hak akses');
   }
 
   console.log(`\n${lulus} uji lulus`);
