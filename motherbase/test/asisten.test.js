@@ -50,7 +50,7 @@ function dbTiruan({ peran = 'owner' } = {}) {
 }
 
 (async () => {
-  const { jalankanAsisten, ALAT, MODEL, riwayatTampil } = await import(path.join(__dirname, '..', 'supabase/functions/asisten/asisten.mjs'));
+  const { jalankanAsisten, ALAT, MODEL, riwayatTampil, alatUntuk, ALAT_PENJUALAN } = await import(path.join(__dirname, '..', 'supabase/functions/asisten/asisten.mjs'));
 
   // 1. Pertanyaan biasa: alat dipanggil, hasil dikembalikan, jawaban teks
   {
@@ -162,6 +162,36 @@ function dbTiruan({ peran = 'owner' } = {}) {
     await assert.rejects(jalankanAsisten({ anthropic: claudeTiruan([]).anthropic, db, permintaan: { pesan: 'x' } }), (e) => e.status === 401);
     await assert.rejects(jalankanAsisten({ anthropic: claudeTiruan([]).anthropic, db: dbTiruan(), permintaan: { pesan: '  ' } }), (e) => e.status === 400);
     ok('pengguna yang belum terdaftar ditolak (401), pesan kosong ditolak (400)');
+  }
+
+  // 5b. Gudang & admin kantor: alat penjualan tidak diberikan; panggilan paksa ditolak tanpa menyentuh database
+  {
+    assert.deepStrictEqual(ALAT_PENJUALAN, ['ringkasan_penjualan', 'penjualan_harian', 'produk_terlaris', 'tren_produk', 'analisa_abc']);
+    assert.ok(ALAT_PENJUALAN.every((n) => ALAT.some((t) => t.name === n)), 'nama alat penjualan dikenal');
+    for (const peran of ['owner', 'purchasing', 'pemilik_toko', 'pemilik_keuangan']) assert.strictEqual(alatUntuk(peran), ALAT, peran);
+    for (const peran of ['gudang', 'admin_kantor']) {
+      const { anthropic, permintaan } = claudeTiruan([
+        { content: [{ type: 'tool_use', id: 't1', name: 'tren_produk', input: { dari: '2026-11-10', sampai: '2026-11-16', dari_banding: '2026-11-03', sampai_banding: '2026-11-09' } },
+          { type: 'tool_use', id: 't2', name: 'usulan_beli', input: {} }], stop_reason: 'tool_use' },
+        { content: [{ type: 'text', text: 'Data penjualan hanya untuk owner.' }], stop_reason: 'end_turn' },
+      ]);
+      const db = dbTiruan({ peran });
+      const r = await jalankanAsisten({ anthropic, db, permintaan: { pesan: 'Berapa omzet minggu ini?' }, hariIni: '2026-11-16' });
+      const nama = permintaan[0].body.tools.map((t) => t.name);
+      assert.deepStrictEqual(nama, ['daftar_toko', 'cari_stok', 'stok_lambat', 'usulan_beli', 'status_surat_jalan', 'selisih_stok_opname'], peran);
+      assert.match(permintaan[0].body.system, /tidak boleh melihat data penjualan/, peran);
+      assert.ok(!db.panggilan.some(([f]) => f === 'laporan_tren_produk'), `${peran}: laporan penjualan tidak dipanggil`);
+      assert.ok(db.panggilan.some(([f]) => f === 'laporan_usulan_beli'), `${peran}: usulan beli tetap jalan`);
+      const [tr1, tr2] = permintaan[1].body.messages[2].content;
+      assert.strictEqual(tr1.is_error, true);
+      assert.match(tr1.content, /tidak tersedia untuk peran Anda/);
+      assert.strictEqual(tr2.is_error, undefined);
+      assert.deepStrictEqual(r.alat.map((a) => [a.nama, a.error]), [['tren_produk', true], ['usulan_beli', false]]);
+    }
+    const { anthropic, permintaan } = claudeTiruan([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }]);
+    await jalankanAsisten({ anthropic, db: dbTiruan({ peran: 'owner' }), permintaan: { pesan: 'x' } });
+    assert.doesNotMatch(permintaan[0].body.system, /tidak boleh melihat data penjualan/);
+    ok('gudang & admin kantor: alat penjualan tidak diberikan, panggilan paksa ditolak tanpa membaca data, alat stok tetap; peran lain tidak berubah');
   }
 
   // 6. Kesalahan API Claude diteruskan sebagai kelas error SDK (dipetakan di index.ts)

@@ -155,6 +155,9 @@ const isAR = () => peran() === 'ar';
 // Gudang (admin gudang) & admin kantor: menu Ringkasan, Penjualan, dan Keuangan disembunyikan; halaman pertama = Stok & Barang
 const TANPA_MENU = { gudang: ['ringkasan', 'penjualan', 'keuangan'], admin_kantor: ['ringkasan', 'penjualan', 'keuangan'] };
 const tanpaMenu = () => TANPA_MENU[peran()] || [];
+// Peran tanpa menu Penjualan juga tidak melihat angka penjualan di halaman lain: kartu Penjualan di Laporan, nilai & deposit
+// di Pesanan Pelanggan. Asisten AI dibatasi di Edge Function (alat penjualan tidak diberikan untuk peran ini).
+const tanpaPenjualan = () => tanpaMenu().includes('penjualan');
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
 const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
@@ -663,7 +666,9 @@ const ZONA_AMBIL = { floor: 'Display Toko', warehouse: 'Gudang Utama' };
 async function hPesanan(el) {
   const f = S.filterPesanan || (S.filterPesanan = { status: 'baru', toko: '', cari: '' });
   const STATUS = [['baru', 'Belum diambil'], ['diambil', 'Sudah diambil'], ['batal', 'Batal'], ['', 'Semua status']];
-  el.innerHTML = `${head('Pesanan Pelanggan', 'Pesanan pelanggan yang dicatat di Trizone: barang yang dipesan, deposit (uang muka), dan tanggal ambil. Ikut terkirim bersama stok toko. Klik pesanan untuk rincian barang.',
+  const UANG = ['total', 'deposit', 'sisa'];
+  const tanpaUang = tanpaPenjualan();
+  el.innerHTML = `${head('Pesanan Pelanggan', `Pesanan pelanggan yang dicatat di Trizone: barang yang dipesan${tanpaUang ? '' : ', deposit (uang muka),'} dan tanggal ambil. Ikut terkirim bersama stok toko. Klik pesanan untuk rincian barang.`,
     `<select id="psStatus" aria-label="Status">${STATUS.map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
      ${pilihToko('psToko', f.toko)}<input id="psCari" placeholder="No. pesanan, nama, atau HP" style="min-width:200px" value="${esc(f.cari)}">`)}
     <div class="card"><div class="card-head"><div><h2>Pesanan</h2><div class="muted small" id="psRingkas"></div></div><button class="btn sm" id="psCsv">Unduh CSV</button></div>
@@ -679,7 +684,7 @@ async function hPesanan(el) {
     { k: 'sisa', judul: 'Sisa bayar', num: true, fmt: (v, r) => (r.status === 'baru' ? rp(v) : '<span class="muted">-</span>') },
     { k: 'status', judul: 'Status', fmt: (v, r) => `${pill(STATUS_PESANAN, v)}${r.selesai_at ? `<div class="muted small">${esc(fmtWaktu(r.selesai_at))}</div>` : ''}` },
     { k: 'dibuat_at', judul: 'Dibuat', fmt: (v, r) => `${esc(fmtWaktu(v))}${r.dibuat_oleh ? `<div class="muted small">${esc(r.dibuat_oleh)}</div>` : ''}` },
-  ];
+  ].filter((c) => !(tanpaUang && UANG.includes(c.k)));
   let rows = [];
   let t;
   let urut = 0;
@@ -696,7 +701,7 @@ async function hPesanan(el) {
       const lewat = baru.filter((r) => r.lewat).length;
       const dep = baru.reduce((a, r) => a + Number(r.deposit), 0);
       $('#psRingkas', el).textContent = `${num(rows.length)} pesanan${baru.length
-        ? ` · ${num(baru.length)} belum diambil${lewat ? `, ${num(lewat)} lewat tanggal ambil` : ''} · deposit tertahan ${rp(dep)}` : ''}`;
+        ? ` · ${num(baru.length)} belum diambil${lewat ? `, ${num(lewat)} lewat tanggal ambil` : ''}${tanpaUang ? '' : ` · deposit tertahan ${rp(dep)}`}` : ''}`;
       box.innerHTML = tabel(kolom, rows, { klik: true, kosong: f.status === 'baru' ? 'Tidak ada pesanan yang belum diambil.' : 'Tidak ada pesanan.' });
       onBaris(box, rows, detailPesanan);
     } catch (e) { if (n === urut && box.isConnected) box.innerHTML = `<div class="kosong">${esc(pesanError(e))}</div>`; }
@@ -710,19 +715,20 @@ async function hPesanan(el) {
       { k: 'total', judul: 'Total' }, { k: 'deposit', judul: 'Deposit' }, { k: 'sisa', judul: 'Sisa bayar' }, { k: 'catatan', judul: 'Catatan' },
       { k: 'dibuat_at', judul: 'Dibuat' }, { k: 'dibuat_oleh', judul: 'Dibuat oleh' }, { k: 'selesai_at', judul: 'Diambil / batal' },
       { k: 'no_nota', judul: 'Nota' }, { k: 'alasan_batal', judul: 'Alasan batal' }, { k: 'deposit_batal', judul: 'Deposit saat batal' },
-      { k: 'batal_disetujui_oleh', judul: 'Batal disetujui oleh' }],
+      { k: 'batal_disetujui_oleh', judul: 'Batal disetujui oleh' }].filter((c) => !(tanpaUang && UANG.includes(c.k))),
     rows.map((r) => ({ ...r, status: (STATUS_PESANAN[r.status] || [])[1] || r.status, dibuat_at: fmtWaktu(r.dibuat_at), selesai_at: r.selesai_at ? fmtWaktu(r.selesai_at) : '' }))));
   await muat();
 }
 
 async function detailPesanan(p) {
-  const baris = await q(sb.from('pesanan_toko_baris').select('baris_ke,sku,nama,qty,harga,subtotal')
+  const tanpaUang = tanpaPenjualan();
+  const baris = await q(sb.from('pesanan_toko_baris').select(tanpaUang ? 'baris_ke,sku,nama,qty' : 'baris_ke,sku,nama,qty,harga,subtotal')
     .eq('kode_toko', p.kode_toko).eq('no_pesanan', p.no_pesanan).order('baris_ke'));
   const oleh = (w, s) => `${fmtWaktu(w)}${s ? ` oleh ${s}` : ''}`;
   const info = [['Toko', `${p.kode_toko} · ${namaToko(p.kode_toko)}`], ['Pelanggan', `${p.nama_pelanggan}${p.hp ? ` (${p.hp})` : ''}`],
     ['Tanggal ambil', `${fmtTgl(p.tanggal_ambil)}${p.lewat ? ' (sudah lewat)' : ''}`], ['Dibuat', oleh(p.dibuat_at, p.dibuat_oleh)],
-    ['Catatan', p.catatan || '-'], ['Total', rp(p.total)], ['Deposit (uang muka)', rp(p.deposit)]];
-  if (p.status === 'baru') info.push(['Sisa bayar saat diambil', rp(p.sisa)]);
+    ['Catatan', p.catatan || '-'], ...(tanpaUang ? [] : [['Total', rp(p.total)], ['Deposit (uang muka)', rp(p.deposit)]])];
+  if (p.status === 'baru' && !tanpaUang) info.push(['Sisa bayar saat diambil', rp(p.sisa)]);
   if (p.status === 'diambil') info.push(['Diambil', oleh(p.selesai_at, p.selesai_oleh)], ['Nota penjualan', p.no_nota || '-'], ['Stok diambil dari', ZONA_AMBIL[p.zona_ambil] || p.zona_ambil || '-']);
   if (p.status === 'batal') {
     info.push(['Dibatalkan', oleh(p.selesai_at, p.selesai_oleh)], ['Alasan batal', p.alasan_batal || '-'],
@@ -734,8 +740,8 @@ async function detailPesanan(p) {
     isi: `<p style="margin-top:0">${pill(STATUS_PESANAN, p.status)}</p>
       <table class="tbl" style="margin-bottom:12px"><tbody>${info.map(([k, v]) => `<tr><td class="muted" style="width:200px">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
       ${tabel([{ k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama' },
-        { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v) => num(v) }, { k: 'harga', judul: 'Harga', num: true, fmt: rp },
-        { k: 'subtotal', judul: 'Subtotal', num: true, fmt: rp }], baris, { kosong: 'Rincian barang belum masuk.' })}`,
+        { k: 'qty', judul: 'Qty (Biji)', num: true, fmt: (v) => num(v) }, ...(tanpaUang ? [] : [{ k: 'harga', judul: 'Harga', num: true, fmt: rp },
+          { k: 'subtotal', judul: 'Subtotal', num: true, fmt: rp }])], baris, { kosong: 'Rincian barang belum masuk.' })}`,
     aksi: [{ label: 'Tutup', kelas: 'primary' }],
   });
 }
@@ -1218,11 +1224,11 @@ async function hLaporan(el) {
         <button class="btn sm" id="lmLihat">Lihat</button><button class="btn sm primary" id="lmUnduh">Unduh Excel</button></div>
       <div id="lmIsi" style="margin-top:12px"></div></div>
     <div class="card" id="ksKartu" style="margin-top:14px"></div>
-    ${isStafToko() ? '' : `<div class="card" id="loKartu" style="margin-top:14px"></div>
+    ${isStafToko() || tanpaPenjualan() ? '' : `<div class="card" id="loKartu" style="margin-top:14px"></div>
     <div class="card" id="lpKartu" style="margin-top:14px"></div>`}
     <div class="card" id="ptKartu" style="margin-top:14px"></div>
     <div class="card" id="rbKartu" style="margin-top:14px"></div>`;
-  if (!isStafToko()) {
+  if (!isStafToko() && !tanpaPenjualan()) {
     kartuOmzetToko($('#loKartu', el));
     kartuPenjualanTokoItem($('#lpKartu', el));
   }
@@ -3139,13 +3145,14 @@ const NAMA_ALAT = { daftar_toko: 'daftar toko', ringkasan_penjualan: 'ringkasan 
   selisih_stok_opname: 'selisih SO' };
 
 async function hAsisten(el) {
-  el.innerHTML = `${head('Asisten AI', 'Tanya tentang penjualan, stok, surat jalan, atau pembelian. Jawaban diambil dari data mother base dengan hak akses Anda.')}
+  el.innerHTML = `${head('Asisten AI', `Tanya tentang ${tanpaPenjualan() ? '' : 'penjualan, '}stok, surat jalan, atau pembelian. Jawaban diambil dari data mother base dengan hak akses Anda.`)}
     <div class="chat-layout"><div class="card"><div class="card-head"><h2>Percakapan</h2><button class="btn sm primary" id="aiBaru">+ Baru</button></div><div class="chat-list" id="aiList"></div></div>
     <div class="card chat-panel"><div class="chat-msgs" id="aiMsgs"></div><div class="saran" id="aiSaran"></div>
       <form class="chat-input" id="aiForm"><textarea id="aiInput" rows="2" placeholder="Tulis pertanyaan…" aria-label="Pertanyaan"></textarea><button class="btn primary" id="aiKirim">Kirim</button></form></div></div>`;
   let aktif = null; // { id }
   let pending = null;
-  const SARAN = ['Produk apa yang naik minggu ini?', 'Bandingkan omzet semua toko bulan ini', 'Barang apa yang stoknya lambat di TRP?', 'Jelaskan usulan beli saat ini', 'Surat jalan mana yang bermasalah?'];
+  const SARAN = [...(tanpaPenjualan() ? ['Stok barang apa yang perlu diisi ke display?'] : ['Produk apa yang naik minggu ini?', 'Bandingkan omzet semua toko bulan ini']),
+    'Barang apa yang stoknya lambat di TRP?', 'Jelaskan usulan beli saat ini', 'Surat jalan mana yang bermasalah?'];
 
   async function daftar() {
     const rows = await q(sb.from('ai_percakapan').select('id,judul,mode,diubah_at').order('diubah_at', { ascending: false }).limit(50));

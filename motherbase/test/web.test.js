@@ -1727,11 +1727,32 @@ function pdfTeks(halaman) {
     }
     // Pekerjaan kantor tetap bisa: tab Opname dari kantor & Master Barang
     assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'so', 'selisih', 'barang']);
+    // Angka penjualan juga disembunyikan: Laporan tanpa kartu Penjualan, Pesanan tanpa nilai uang, Asisten tanpa contoh omzet
+    await buka('laporan');
+    assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())),
+      ['Stok', 'Mutasi Item', 'Mutasi per Barang (Kartu Stok)', 'Penerimaan Barang', 'Retur Barang']);
+    await buka('pesanan');
+    await page.selectOption('#psStatus', '');
+    await page.waitForSelector('#psIsi tbody tr');
+    assert.deepStrictEqual(await page.$$eval('#psIsi thead th', (x) => x.map((th) => th.textContent.trim())),
+      ['Toko', 'No. pesanan', 'Pelanggan', 'Tanggal ambil', 'Barang', 'Status', 'Dibuat']);
+    assert.doesNotMatch(await page.textContent('#isi'), /Rp|[Dd]eposit/);
+    await page.click('#psIsi tbody tr.klik');
+    await page.waitForSelector('.modal table');
+    assert.doesNotMatch(await page.textContent('.modal'), /Rp|Total|Sisa bayar|Harga|Subtotal|Deposit \(uang muka\)/);
+    assert.match(await page.textContent('.modal'), /Qty \(Biji\)/);
+    await page.click('.modal-kaki .btn.primary');
+    const [csvAdm] = await Promise.all([page.waitForEvent('download'), page.click('#psCsv')]);
+    assert.doesNotMatch(fs.readFileSync(await csvAdm.path(), 'utf8').split('\n')[0], /Total|Deposit,|Sisa bayar/);
+    await buka('asisten');
+    await page.waitForSelector('#aiSaran button');
+    assert.doesNotMatch(await page.textContent('#aiSaran'), /omzet|naik minggu ini/i);
+    assert.doesNotMatch(await page.textContent('#isi .page-head'), /penjualan/i);
     await shot('08z-admin-kantor-tanpa-ringkasan');
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('owner@contoh.local', 'owner123');
-    ok('admin kantor: menu tanpa Ringkasan, Penjualan & Keuangan, halaman pertama Stok & Barang, alamat yang tidak boleh dialihkan, tab kantor di Stok & Barang tetap ada');
+    ok('admin kantor: menu tanpa Ringkasan, Penjualan & Keuangan, halaman pertama Stok & Barang, alamat yang tidak boleh dialihkan, tab kantor di Stok & Barang tetap ada; Laporan tanpa kartu Penjualan, Pesanan tanpa nilai uang (layar, rincian, CSV), Asisten tanpa contoh penjualan');
 
     assert.strictEqual(await page.locator('.nav a[data-h="principal"]').count(), 0, 'menu Principal sudah dihapus');
     await buka('asisten');

@@ -83,6 +83,12 @@ export const ALAT = [
   },
 ];
 
+// Peran yang menu Ringkasan / Penjualan / Keuangan-nya disembunyikan di web tidak diberi alat penjualan (omzet, produk
+// terlaris, tren, ABC). Alat stok, usulan beli, surat jalan, dan stok opname tetap.
+export const PERAN_TANPA_PENJUALAN = ['gudang', 'admin_kantor'];
+export const ALAT_PENJUALAN = ['ringkasan_penjualan', 'penjualan_harian', 'produk_terlaris', 'tren_produk', 'analisa_abc'];
+export const alatUntuk = (peran) => (PERAN_TANPA_PENJUALAN.includes(peran) ? ALAT.filter((t) => !ALAT_PENJUALAN.includes(t.name)) : ALAT);
+
 // Alat → fungsi database (argumen p_*)
 const KE_RPC = {
   daftar_toko: () => ['status_koneksi_toko', {}],
@@ -125,7 +131,8 @@ function periksaMasukan(alat, input) {
   return null;
 }
 
-async function jalankanAlat(db, nama, input) {
+async function jalankanAlat(db, nama, input, alat = ALAT) {
+  if (ALAT.some((t) => t.name === nama) && !alat.some((t) => t.name === nama)) return { isi: JSON.stringify({ error: 'Data ini tidak tersedia untuk peran Anda.' }), error: true };
   const salah = periksaMasukan(nama, input);
   if (salah) return { isi: JSON.stringify({ error: salah }), error: true };
   const masukan = { ...input };
@@ -154,6 +161,10 @@ Aturan:
 - Tampilkan daftar lebih dari 3 baris sebagai tabel Markdown sederhana. Sebutkan rentang tanggal yang dipakai.
 - Anda boleh menjelaskan, membandingkan, dan menyarankan tindakan, tetapi keputusan (pembelian, persetujuan PO, persetujuan stok opname) tetap di tangan owner.
 - Jangan mengubah data.`;
+
+const SISTEM_TANPA_PENJUALAN = `
+
+Batasan pengguna ini: peran pengguna tidak boleh melihat data penjualan (omzet, jumlah transaksi, nilai atau jumlah terjual per produk, tren, analisa ABC). Alat untuk itu tidak tersedia. Bila ditanya soal penjualan, jawab singkat bahwa data penjualan hanya untuk owner, jangan menebak atau menghitungnya dari data lain (termasuk dari percakapan sebelumnya), lalu tawarkan yang bisa dibantu: stok, stok lambat, usulan beli, surat jalan, dan stok opname.`;
 
 function konteks(pengguna, hariIni) {
   const d = new Date(`${hariIni}T00:00:00Z`);
@@ -186,6 +197,8 @@ export async function jalankanAsisten({ anthropic, db, permintaan, hariIni = har
   const awalBaru = messages.length;
   messages.push({ role: 'user', content: `${konteks(pengguna, hariIni)}\n\n${pesan}` });
 
+  const alat = alatUntuk(pengguna.peran);
+  const sistem = alat === ALAT ? SISTEM_TANYA : SISTEM_TANYA + SISTEM_TANPA_PENJUALAN;
   const dipakai = [];
   let berhenti = null;
   let jawaban = '';
@@ -197,8 +210,8 @@ export async function jalankanAsisten({ anthropic, db, permintaan, hariIni = har
       fallbacks: 'default',
       output_config: { effort: 'medium' },
       cache_control: { type: 'ephemeral' },
-      system: SISTEM_TANYA,
-      tools: ALAT,
+      system: sistem,
+      tools: alat,
       messages,
     });
     berhenti = response.stop_reason;
@@ -218,7 +231,7 @@ export async function jalankanAsisten({ anthropic, db, permintaan, hariIni = har
     const hasil = [];
     for (const blok of response.content) {
       if (blok.type !== 'tool_use') continue;
-      const r = await jalankanAlat(db, blok.name, blok.input);
+      const r = await jalankanAlat(db, blok.name, blok.input, alat);
       hasil.push({ type: 'tool_result', tool_use_id: blok.id, content: r.isi, ...(r.error ? { is_error: true } : {}) });
       dipakai.push({ nama: blok.name, masukan: blok.input, error: r.error });
     }
