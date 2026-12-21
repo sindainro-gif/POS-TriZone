@@ -1715,6 +1715,87 @@ function pdfTeks(halaman) {
     assert.ok(await page.locator('#kuIsi .pill:has-text("Bayar pemasok")').count() === 1, 'pembayaran dari bank tidak dijurnal dua kali');
     ok('keuangan faktur & pembayaran (owner): upload Rincian Faktur Penjualan Accurate (pratinjau, file salah ditolak, toko lain & pelanggan belum dipetakan dilewati), bayar dari mutasi bank & tunai, isi otomatis terlama dulu, isian melebihi sisa ditolak, hutang bersih minus, rincian faktur, batal & bagi ulang, Excel, jurnal & neraca seimbang');
 
+    // Keuangan → Faktur & Pembayaran: centang Lunas per nota & pembulatan sisa kecil (akun Pembulatan), lalu keadaan dikembalikan
+    const bukaFk1 = async () => {
+      await page.selectOption('#apLihat', 'faktur');
+      await page.selectOption('#apStatus', 'semua');
+      await page.waitForSelector('#apDaftar tbody tr:has-text("FJ-UJI-001")');
+      await page.click('#apDaftar tbody tr:has-text("FJ-UJI-001")');
+      await page.waitForSelector('.modal h3:has-text("Faktur FJ-UJI-001")');
+    };
+    const batalBagiFk1 = async (teks, alasan) => {
+      await bukaFk1();
+      await page.click(`.modal tr:has-text("${teks}") [data-batal-bagi]`);
+      await page.fill('#apAlasan', alasan);
+      await page.click('.modal-kaki .btn.danger');
+      await page.waitForFunction(() => !document.querySelector('.modal'));
+    };
+    const bagiBankFk1 = async () => {
+      await page.selectOption('#apLihat', 'bayar');
+      await page.waitForSelector('#apBayarBaris tr:has-text("Bank BTN") [data-bagi]');
+      await page.click('#apBayarBaris tr:has-text("Bank BTN") [data-bagi]');
+      await page.waitForSelector('.modal #bgFaktur .apBagi');
+      assert.strictEqual(await page.locator('#bgFaktur .apBagi').count(), 1);
+    };
+    const sqlFk1 = "select (f.total - mb.faktur_dibayar(f.id))::float from faktur f where f.nomor = 'FJ-UJI-001'";
+    const sqlBulat = "select count(*)::int, coalesce(sum(jumlah), 0)::float from pembayaran where akun = '4203' and dibatalkan_at is null";
+    await page.click('#kuTab [data-t="faktur"]');
+    await page.waitForSelector('#apLihat');
+    await batalBagiFk1('Bank BTN', 'Uji pembulatan');
+    await tungguDb(sqlFk1, [300000]);
+    await bagiBankFk1();
+    // Centang Lunas = isian sebesar sisa tagihan; dilepas = kosong; isian sendiri yang pas juga mencentang
+    assert.strictEqual(await page.locator('#bgFaktur .apBulatL:not(.hidden)').count(), 0);
+    await page.check('#bgFaktur .apLunas');
+    assert.strictEqual(await page.inputValue('#bgFaktur .apBagi'), '300.000');
+    assert.match(await page.textContent('#bgFaktur [data-info]'), /habis dibagi/);
+    await page.uncheck('#bgFaktur .apLunas');
+    assert.strictEqual(await page.inputValue('#bgFaktur .apBagi'), '');
+    await page.fill('#bgFaktur .apBagi', '300.000');
+    assert.strictEqual(await page.isChecked('#bgFaktur .apLunas'), true);
+    // Kurang Rp 2.000: di atas batas, tanpa pilihan pembulatan. Kurang Rp 500: pilihan "bulatkan sisa" muncul
+    await page.fill('#bgFaktur .apBagi', '298.000');
+    assert.strictEqual(await page.isChecked('#bgFaktur .apLunas'), false);
+    assert.strictEqual(await page.locator('#bgFaktur .apBulatL:not(.hidden)').count(), 0);
+    await page.fill('#bgFaktur .apBagi', '299.500');
+    assert.match((await page.innerText('#bgFaktur .apBulatL:not(.hidden)')).replace(/\s+/g, ' '), /bulatkan sisa Rp 500/);
+    await page.check('#bgFaktur .apBulat');
+    assert.match(await page.textContent('#bgFaktur [data-info]'), /pembulatan Rp 500/);
+    await shot('13m-keuangan-pembulatan');
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Sisa 1 nota dibulatkan/);
+    await tungguDb(sqlBulat, [1, 500]);
+    await tungguDb(sqlFk1, [0]);
+    await page.waitForSelector('#apBayarBaris tr:has-text("sisa kecil, tidak ditransfer")');
+    assert.match((await page.innerText('#apBayarBaris tr:has-text("sisa kecil, tidak ditransfer")')).replace(/\s+/g, ' '), /Pembulatan .*Rp 500 .*FJ-UJI-001/);
+    // Batal pembagian pembulatan dari rincian faktur: pembulatannya ikut batal, faktur ditandai "bisa dibulatkan"
+    await bukaFk1();
+    assert.match((await page.innerText('.modal')).replace(/\s+/g, ' '), /Pembulatan Rp 500/);
+    assert.strictEqual(await page.locator('.modal-kaki button:has-text("Bulatkan sisa")').count(), 0, 'faktur lunas tanpa tombol bulatkan');
+    await page.click('.modal-kaki button:has-text("Tutup")');
+    await batalBagiFk1('Pembulatan', 'Salah bulat');
+    await tungguDb(sqlBulat, [0, 0]);
+    await page.waitForSelector('#apDaftar tbody tr:has-text("FJ-UJI-001"):has-text("bisa dibulatkan")');
+    // Tombol "Bulatkan sisa" di rincian faktur
+    await bukaFk1();
+    await page.click('.modal-kaki button:has-text("Bulatkan sisa Rp 500")');
+    await page.waitForSelector('.modal h3:has-text("Bulatkan sisa faktur FJ-UJI-001")');
+    await page.click('.modal-kaki button:text-is("Bulatkan")');
+    await toastCocok(/Sisa faktur FJ-UJI-001 dibulatkan/);
+    await tungguDb(sqlBulat, [1, 500]);
+    await tungguDb(sqlFk1, [0]);
+    // Kembalikan: batalkan pembulatan & pembagian Rp 299.500, lalu bagi penuh dengan centang Lunas
+    await batalBagiFk1('Pembulatan', 'Selesai uji');
+    await tungguDb(sqlBulat, [0, 0]);
+    await batalBagiFk1('299.500', 'Selesai uji');
+    await tungguDb(sqlFk1, [300000]);
+    await bagiBankFk1();
+    await page.check('#bgFaktur .apLunas');
+    await page.click('.modal-kaki .btn.primary');
+    await tungguDb("select count(*)::int, sum(jumlah)::int from pembayaran_bagi where dibatalkan_at is null", [3, 744000]);
+    await tungguDb(sqlFk1, [0]);
+    ok('keuangan faktur & pembayaran: centang Lunas per nota (isi = sisa tagihan), pilihan "bulatkan sisa" hanya untuk sisa kecil, pembulatan jadi pembayaran akun Pembulatan & nota lunas, batal pembagian = pembulatan ikut batal, tombol Bulatkan sisa di rincian faktur');
+
     // Keuangan → Persediaan (owner): hitungan nilai stok & HPP, harga pokok per barang, surat jalan faktur, jurnal HPP otomatis
     const hariDb = (await db('select mb.tgl_wib(now())::text as h'))[0].h;
     const targetDb = async () => (await db("select dagang::float, rusak::float, perjalanan::float, belum_ditagih::float from mb.persediaan_target('TRP', $1) order by n desc limit 1", [hariDb]))[0];

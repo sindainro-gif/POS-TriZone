@@ -249,7 +249,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'migrations/20261221000038_keuangan_pembulatan.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -1798,6 +1798,63 @@ function fileAccurate() {
   assert.strictEqual(tokoLainPK(), '');
   sebagai(OWNER, "select public.atur_pengguna('staf.trp@uji.local', 'Staf Tropodo', 'staf_toko', 'TRP', true, '{}'::text[])");
   ok('beberapa toko per akun: toko tambahan diatur owner (dobel & toko utama diabaikan, toko tak dikenal ditolak, kosong = dicabut, tanpa isian = tetap, peran kantor = dihapus), data & laporan semua tokonya terbuka, toko lain tertutup; pemilik toko + keuangan: Keuangan hanya tokonya termasuk yang khusus owner (pengaturan, jurnal & batal), aturan bank semua toko tetap kantor; staf toko tetap tanpa uang');
+
+  // ---------------------------------------------------------------- Keuangan: pembulatan sisa faktur (migrasi 38)
+  {
+  const bulat = (uid, id, tgl) => Number(sebagai(uid, `select public.keuangan_ap_pembulatan(${id}${tgl ? `, '${tgl}'` : ''})`));
+  const fkNo = (no) => fk('semua').find((f) => f.nomor === no);
+  const f002 = fkNo('SI.UJ.002');
+  const f003 = fkNo('SI.UJ.003');
+  assert.deepStrictEqual([f002.status, f003.status], ['sebagian', 'belum']);
+  const sisa002 = Number(f002.sisa);
+  assert.strictEqual(q("select nama || '|' || jenis || '|' || saldo_normal from akun where kode = '4203'"), 'Pembulatan|pendapatan|K');
+  // Ditolak: belum dibayar, sisa di atas batas, peran lain; akun Pembulatan tidak bisa dipilih di pembayaran biasa
+  assert.throws(() => bulat(UAR, f003.id), /belum dibayar/);
+  assert.throws(() => bulat(UAR, f002.id), /lebih dari batas pembulatan/);
+  assert.throws(() => bulat(PEMILIK_MLG, f002.id), /owner, admin kantor, dan AR/);
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 1, akun: '4203' }), /Pilih sumber pembayaran/);
+  // "bulatkan" saat membagi tetapi sisanya masih besar → seluruhnya ditolak (pembayaran tidak tersimpan)
+  const nBayar = () => Number(q('select count(*) from pembayaran'));
+  const nSebelum = nBayar();
+  assert.throws(() => bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: 1000, akun: '1101', bagi: [{ faktur_id: f002.id, jumlah: 1000, bulatkan: true }] }), /lebih dari batas pembulatan/);
+  assert.strictEqual(nBayar(), nSebelum);
+  // Bayar kurang Rp 0,40 dengan "bulatkan" → lunas; pembulatan = pembayaran akun 4203 sebesar sisa, dibagi ke faktur itu
+  const lrKini = () => Object.fromEntries(ku(ADMIN, 'keuangan_laba_rugi', "'TRP'", `'${mulaiKu}'`, `'${hariKu}'`).akun.map((x) => [x.kode, Number(x.nilai)]));
+  const nP = nerB();
+  const lrP = lrKini();
+  const jmlB = r2(sisa002 - 0.4);
+  bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: jmlB, akun: '1101', bagi: [{ faktur_id: f002.id, jumlah: jmlB, bulatkan: true }] });
+  assert.deepStrictEqual(statusF()['SI.UJ.002'], ['lunas', 0]);
+  const pembulatanAktif = () => ku(UAR, 'keuangan_ap_pembayaran', "'TRP'", `'${sebelumKu}'`, `'${hariKu}'`).filter((p) => p.akun === '4203' && !p.dibatalkan_at);
+  const pb = pembulatanAktif()[0];
+  assert.deepStrictEqual([Number(pb.jumlah), pb.akun_nama, pb.keterangan, pb.tanggal, Number(pb.belum), pb.bagi.map((g) => [g.nomor, Number(g.jumlah)])],
+    [0.4, 'Pembulatan', 'Pembulatan faktur SI.UJ.002', mulaiKu, 0, [['SI.UJ.002', 0.4]]]);
+  // Jurnal: Utang Usaha / Pembulatan; utang turun sebesar seluruh sisa faktur, kas hanya sebesar yang dibayar; neraca seimbang
+  const nQ = nerB();
+  assert.deepStrictEqual([r2(nQ['2101'] - nP['2101']), r2(nQ['1101'] - nP['1101'])], [-sisa002, -jmlB]);
+  assert.strictEqual(r2(lrKini()['4203'] - lrP['4203']), 0.4);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  const jrB = ku(ADMIN, 'keuangan_jurnal', "'TRP'", `'${mulaiKu}'`, `'${mulaiKu}'`).find((j) => j.rujukan === `BYR-${String(pb.id).padStart(5, '0')}`);
+  assert.deepStrictEqual(jrB.baris.map((b) => [b.akun, Number(b.debit), Number(b.kredit)]).sort(), [['2101', 0.4, 0], ['4203', 0, 0.4]]);
+  // Batal pembagian pembulatan (AR): pembayaran pembulatannya ikut batal, faktur kembali sebagian Rp 0,40
+  sebagai(UAR, `select public.keuangan_ap_batal_bagi(${pb.bagi[0].id}, 'salah bulat')`);
+  assert.deepStrictEqual(statusF()['SI.UJ.002'], ['sebagian', 0.4]);
+  assert.strictEqual(q(`select (dibatalkan_at is not null)::text || '|' || alasan_batal from pembayaran where id = ${pb.id}`), 'true|salah bulat');
+  assert.strictEqual(pembulatanAktif().length, 0);
+  assert.strictEqual(r2(nerB()['2101'] - nP['2101']), -jmlB);
+  // Tombol "Bulatkan sisa": tanggal ke depan ditolak; tanpa tanggal = tanggal pembayaran terakhir faktur itu; yang lunas ditolak
+  assert.throws(() => bulat(UAR, f002.id, hariKu), /belum terjadi/);
+  const pb2 = bulat(UAR, f002.id);
+  assert.strictEqual(q(`select tanggal || '|' || jumlah || '|' || akun || '|' || keterangan from pembayaran where id = ${pb2}`), `${mulaiKu}|0.40|4203|Pembulatan faktur SI.UJ.002`);
+  assert.deepStrictEqual(statusF()['SI.UJ.002'], ['lunas', 0]);
+  assert.throws(() => bulat(UAR, f002.id), /sudah lunas/);
+  // "bulatkan" pada faktur yang dibayar penuh tidak membuat pembulatan; pembagian tanpa "bulatkan" tetap seperti dulu
+  bayar(UAR, { pemasok_id: kkb.id, tanggal: mulaiKu, jumlah: Number(f003.sisa), akun: '1101', bagi: [{ faktur_id: f003.id, jumlah: Number(f003.sisa), bulatkan: true }] });
+  assert.deepStrictEqual(statusF()['SI.UJ.003'], ['lunas', 0]);
+  assert.strictEqual(pembulatanAktif().length, 1);
+  assert.strictEqual(NK.susunNeraca(ku(ADMIN, 'keuangan_neraca', "'TRP'", `'${hariKu}'`)).selisih, 0);
+  ok('pembulatan sisa faktur: akun 4203 Pembulatan, hanya sisa kecil dari faktur yang sudah dibayar, "bulatkan" saat membagi (satu transaksi) atau tombol sendiri, jurnal Utang Usaha / Pembulatan, neraca seimbang, batal pembagian = pembulatan ikut batal, hak akses');
+  }
 
   console.log(`\n${lulus} uji lulus`);
 })().catch((e) => { console.error('\n✗', e && (e.stack || e.message)); process.exit(1); });

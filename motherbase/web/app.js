@@ -4123,7 +4123,12 @@ async function hKeuangan(el) {
   // ================================================================ Faktur & Pembayaran (AR)
   // Faktur pemasok (export Rincian Faktur dari Accurate) → Utang Usaha; pembayaran ke pemasok dibagi ke faktur (terlama dulu).
   const AKUN_BAYAR = [['1101', 'Kas Besar (tunai)'], ['1103', 'Bank BCA'], ['1104', 'Bank BTN'], ['3101', 'Dibayar kantor pusat']];
-  const namaAkunBayar = (a) => (AKUN_BAYAR.find(([k]) => k === a) || [a, a])[1];
+  // Pembulatan (akun 4203): sisa kecil faktur yang tidak ditransfer dibukukan supaya fakturnya lunas. Batas sama dengan
+  // mb.batas_pembulatan() di database (migrasi 38); database yang memutuskan.
+  const AKUN_PEMBULATAN = '4203';
+  const BATAS_PEMBULATAN = 1000;
+  const bisaDibulatkan = (sisa, dibayar) => sisa > 0.004 && sisa <= BATAS_PEMBULATAN + 0.001 && dibayar > 0.004;
+  const namaAkunBayar = (a) => (a === AKUN_PEMBULATAN ? 'Pembulatan' : (AKUN_BAYAR.find(([k]) => k === a) || [a, a])[1]);
   const STATUS_FAKTUR = { belum: ['warn', 'Belum dibayar'], sebagian: ['info', 'Dibayar sebagian'], lunas: ['ok', 'Lunas'] };
   const pillFaktur = (r) => (r.dibatalkan_at ? '<span class="pill bad">Dibatalkan</span>'
     : `<span class="pill ${STATUS_FAKTUR[r.status][0]}">${STATUS_FAKTUR[r.status][1]}</span>`);
@@ -4254,7 +4259,8 @@ async function hKeuangan(el) {
       { k: 'total', judul: 'Total', num: true, fmt: (v) => rpSen(v) },
       { k: 'dibayar', judul: 'Dibayar', num: true, fmt: (v) => (Number(v) ? rpSen(v) : '<span class="muted">-</span>') },
       { k: 'sisa', judul: 'Sisa', num: true, fmt: (v, r) => (r.dibatalkan_at ? '' : `<b>${rpSen(v)}</b>`) },
-      { k: 'status', judul: 'Status', fmt: (v, r) => `${pillFaktur(r)}${r.dibatalkan_at && r.alasan_batal ? `<div class="muted small">${esc(r.alasan_batal)}</div>` : ''}` },
+      { k: 'status', judul: 'Status', fmt: (v, r) => `${pillFaktur(r)}${r.dibatalkan_at && r.alasan_batal ? `<div class="muted small">${esc(r.alasan_batal)}</div>` : ''}${
+        !r.dibatalkan_at && bisaDibulatkan(Number(r.sisa), Number(r.dibayar)) ? '<div class="small"><span class="pill warn">sisa kecil: bisa dibulatkan</span></div>' : ''}` },
     ], rows, { klik: true, kosong: f.apStatus === 'terbuka' ? 'Tidak ada faktur yang belum lunas.' : 'Tidak ada faktur.' })}</div>`;
     onBaris($('#apDaftar', box), rows, (r) => detailFaktur(r.id));
     unduh = () => unduhXlsxAoa(`Faktur_pemasok_${f.toko}_${f.apStatus}.xlsx`, [['Faktur', [
@@ -4273,7 +4279,7 @@ async function hKeuangan(el) {
       ${rows.map((y, i) => `<tr${y.dibatalkan_at ? ' style="opacity:.6"' : ''}>
         <td style="white-space:nowrap">${esc(fmtTgl(y.tanggal))}${y.oleh ? `<div class="muted small">${esc(y.oleh)}</div>` : ''}</td>
         <td>${esc(y.pemasok)}${y.keterangan ? `<div class="muted small">${esc(y.keterangan)}</div>` : ''}</td>
-        <td>${esc(y.akun_nama)}${y.bank_mutasi_id ? `<div class="muted small">mutasi bank: ${esc(y.bank_keterangan || '')}</div>`
+        <td>${y.akun === AKUN_PEMBULATAN ? '<span class="pill">Pembulatan</span><div class="muted small">sisa kecil, tidak ditransfer</div>' : esc(y.akun_nama)}${y.bank_mutasi_id ? `<div class="muted small">mutasi bank: ${esc(y.bank_keterangan || '')}</div>`
           : ['1103', '1104'].includes(y.akun) && !y.dibatalkan_at ? '<div class="small"><span class="pill warn">belum dicocokkan dengan mutasi</span></div>' : ''}</td>
         <td class="num">${rpSen(y.jumlah)}</td>
         <td>${y.bagi.filter((g) => !g.dibatalkan_at).map((g) => `<div class="small" style="white-space:nowrap"><span class="mono">${esc(g.nomor)}</span> ${rpSen(g.jumlah)}
@@ -4298,7 +4304,7 @@ async function hKeuangan(el) {
           mintaAlasan('Batalkan pembayaran', `${esc(fmtTgl(y.tanggal))} · ${esc(y.pemasok)} · ${rpSen(y.jumlah)}. Pembagiannya ke faktur ikut dibatalkan.`,
             'Batalkan pembayaran', (alasan) => rpc('keuangan_ap_batal_bayar', { p_pembayaran_id: y.id, p_alasan: alasan }), 'Pembayaran dibatalkan.');
         } else if (b.dataset.batalBagi) {
-          mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain.', 'Batalkan pembagian',
+          mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain. Pembagian dari Pembulatan: pembulatannya ikut dibatalkan.', 'Batalkan pembagian',
             (alasan) => rpc('keuangan_ap_batal_bagi', { p_bagi_id: Number(b.dataset.batalBagi), p_alasan: alasan }), 'Pembagian dibatalkan.');
         }
       });
@@ -4356,6 +4362,13 @@ async function hKeuangan(el) {
               : `<button class="btn sm" data-batal-bagi="${g.id}">Batalkan pembagian</button>`}</td></tr>`).join('')}
           </tbody></table></div>` : '<div class="kosong">Belum ada pembayaran untuk faktur ini.</div>'}`,
       aksi: [{ label: 'Tutup' },
+        ...(!d.dibatalkan_at && bisaDibulatkan(sisa, Number(d.dibayar)) ? [{ label: `Bulatkan sisa ${rpSen(sisa)}`, kelas: 'primary', onClick: async ({ tutup }) => {
+          const ok = await konfirmasi(`Bulatkan sisa faktur ${d.nomor}`, `Sisa <b>${rpSen(sisa)}</b> tidak ditransfer dan dibukukan ke akun <b>Pembulatan</b>, sehingga faktur ini <b>lunas</b>.
+            Tanggalnya mengikuti pembayaran terakhir faktur ini. Bisa dibatalkan lewat "Batalkan pembagian".`, 'Bulatkan');
+          if (!ok) return;
+          await rpc('keuangan_ap_pembulatan', { p_faktur_id: d.id, p_tanggal: null });
+          tutup(); toast(`Sisa faktur ${d.nomor} dibulatkan. Faktur lunas.`, 'ok'); muat();
+        } }] : []),
         ...(isKeuangan() && !d.dibatalkan_at ? [{ label: 'Batalkan faktur', kelas: 'danger', onClick: async ({ tutup }) => {
           if (bagiAktif.length) { toast('Faktur ini sudah dibayar. Batalkan dulu pembagian pembayarannya.', 'bad'); return; }
           tutup();
@@ -4365,7 +4378,7 @@ async function hKeuangan(el) {
     });
     m.el.querySelectorAll('[data-batal-bagi]').forEach((b) => b.addEventListener('click', () => {
       m.tutup();
-      mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain.', 'Batalkan pembagian',
+      mintaAlasan('Batalkan pembagian', 'Faktur kembali belum lunas dan jumlahnya bisa dibagi ulang ke faktur lain. Pembagian dari Pembulatan: pembulatannya ikut dibatalkan.', 'Batalkan pembagian',
         (alasan) => rpc('keuangan_ap_batal_bagi', { p_bagi_id: Number(b.dataset.batalBagi), p_alasan: alasan }), 'Pembagian dibatalkan.');
     }));
   }
@@ -4376,31 +4389,49 @@ async function hKeuangan(el) {
         <button class="btn sm" type="button" data-otomatis>Isi otomatis (terlama dulu)</button><button class="btn sm ghost" type="button" data-kosong>Kosongkan</button>
         <span class="small" data-info></span></div>
       <div class="tbl-wrap" style="max-height:300px;overflow:auto"><table class="tbl"><thead><tr><th>Tanggal</th><th>Nomor</th><th>Jatuh tempo</th>
-        <th class="num">Sisa tagihan</th><th class="num">Dibayar sekarang</th></tr></thead><tbody>
+        <th class="num">Sisa tagihan</th><th>Lunas</th><th class="num">Dibayar sekarang</th><th>Pembulatan</th></tr></thead><tbody>
         ${faktur.map((x, i) => `<tr><td>${esc(fmtTgl(x.tanggal))}</td><td class="mono">${esc(x.nomor)}</td>
           <td>${x.jatuh_tempo ? (lewatTempo(x) ? `<span class="pill bad">${esc(fmtTgl(x.jatuh_tempo))}</span>` : esc(fmtTgl(x.jatuh_tempo))) : '-'}</td>
-          <td class="num">${rpSen(x.sisa)}</td><td class="num"><input class="apBagi" data-i="${i}" inputmode="decimal" style="width:140px;text-align:right"
-            aria-label="Dibayar untuk faktur ${esc(x.nomor)}"></td></tr>`).join('')}
-      </tbody></table></div>`
+          <td class="num">${rpSen(x.sisa)}</td>
+          <td><input type="checkbox" class="apLunas" data-i="${i}" aria-label="Bayar penuh faktur ${esc(x.nomor)}" title="Centang = dibayar penuh sebesar sisa tagihan"></td>
+          <td class="num"><input class="apBagi" data-i="${i}" inputmode="decimal" style="width:140px;text-align:right"
+            aria-label="Dibayar untuk faktur ${esc(x.nomor)}"></td>
+          <td><label class="small apBulatL hidden" style="white-space:nowrap"><input type="checkbox" class="apBulat" data-i="${i}" aria-label="Bulatkan sisa faktur ${esc(x.nomor)}">
+            bulatkan sisa <b class="apBulatSisa"></b></label></td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="muted small" style="margin-top:4px">Centang <b>Lunas</b> = nota dibayar penuh. <b>Bulatkan sisa</b> muncul bila sisa nota sesudah pembayaran paling banyak ${rp(BATAS_PEMBULATAN)}:
+        sisanya dibukukan ke akun Pembulatan dan nota menjadi lunas.</div>`
       : '<div class="kosong">Pemasok ini tidak punya faktur yang belum lunas. Pembayaran tetap bisa dicatat dan dibagi nanti.</div>';
     const inputs = () => $$('.apBagi', box);
-    const daftar = () => inputs().map((inp, i) => ({ faktur_id: faktur[i].id, jumlah: bacaIsian(inp.value), inp, x: faktur[i] }));
+    const lunasEl = () => $$('.apLunas', box);
+    const bulatEl = () => $$('.apBulat', box);
+    const daftar = () => inputs().map((inp, i) => ({ faktur_id: faktur[i].id, jumlah: bacaIsian(inp.value), inp, x: faktur[i], lunas: lunasEl()[i], bulat: bulatEl()[i] }));
     const hitung = () => {
       const info = box.querySelector('[data-info]');
       if (!info) return;
       let salah = false;
       let total = 0;
+      let bulatTotal = 0;
       for (const b of daftar()) {
         const v = b.inp.value.trim() ? b.jumlah : 0;
         const keliru = Number.isNaN(v) || v < 0 || v > Number(b.x.sisa) + 0.001;
         b.inp.style.borderColor = keliru ? 'var(--bad, #c0392b)' : '';
         salah = salah || keliru;
         if (!keliru) total += v;
+        // Lunas = isian sama dengan sisa tagihan; bulatkan hanya untuk sisa kecil dari nota yang sudah / sedang dibayar
+        const sisaBaru = keliru ? NaN : Math.round((Number(b.x.sisa) - v) * 100) / 100;
+        b.lunas.checked = !keliru && v > 0 && Math.abs(sisaBaru) < 0.005;
+        const boleh = !keliru && bisaDibulatkan(sisaBaru, Number(b.x.dibayar) + v);
+        const label = b.bulat.closest('.apBulatL');
+        label.classList.toggle('hidden', !boleh);
+        if (!boleh) b.bulat.checked = false;
+        else label.querySelector('.apBulatSisa').textContent = rpSen(sisaBaru);
+        if (b.bulat.checked) bulatTotal += sisaBaru;
       }
       const jml = jumlahFn();
       const sisa = Math.round((jml - total) * 100) / 100;
       info.innerHTML = `Dibagi <b>${rpSen(total)}</b>${jml ? ` dari ${rpSen(jml)} · ${sisa < 0 ? `<span class="pill bad">lebih ${rpSen(-sisa)}</span>`
-        : sisa > 0 ? `sisa belum dibagi ${rpSen(sisa)}` : '<span class="pill ok">habis dibagi</span>'}` : ''}${salah ? ' · <span class="pill bad">ada isian melebihi sisa tagihan</span>' : ''}`;
+        : sisa > 0 ? `sisa belum dibagi ${rpSen(sisa)}` : '<span class="pill ok">habis dibagi</span>'}` : ''}${bulatTotal > 0 ? ` · pembulatan ${rpSen(Math.round(bulatTotal * 100) / 100)}` : ''}${salah ? ' · <span class="pill bad">ada isian melebihi sisa tagihan</span>' : ''}`;
     };
     if (faktur.length) {
       box.querySelector('[data-otomatis]').addEventListener('click', () => {
@@ -4411,6 +4442,13 @@ async function hKeuangan(el) {
       });
       box.querySelector('[data-kosong]').addEventListener('click', () => { inputs().forEach((inp) => { inp.value = ''; }); hitung(); });
       box.addEventListener('input', (e) => { if (e.target.classList.contains('apBagi')) hitung(); });
+      box.addEventListener('change', (e) => {
+        if (e.target.classList.contains('apLunas')) {
+          const i = Number(e.target.dataset.i);
+          inputs()[i].value = e.target.checked ? isiAngka(faktur[i].sisa) : '';
+          hitung();
+        } else if (e.target.classList.contains('apBulat')) hitung();
+      });
       hitung();
     }
     return {
@@ -4419,10 +4457,13 @@ async function hKeuangan(el) {
       bagi() {
         const out = [];
         for (const b of daftar()) {
-          if (!b.inp.value.trim()) continue;
+          if (!b.inp.value.trim()) {
+            if (b.bulat.checked) out.push({ faktur_id: b.faktur_id, jumlah: 0, bulatkan: true });
+            continue;
+          }
           if (Number.isNaN(b.jumlah) || b.jumlah < 0) throw new Error(`Isian faktur ${b.x.nomor} bukan angka.`);
           if (b.jumlah > Number(b.x.sisa) + 0.001) throw new Error(`Isian faktur ${b.x.nomor} melebihi sisa tagihannya.`);
-          if (b.jumlah > 0) out.push({ faktur_id: b.faktur_id, jumlah: b.jumlah });
+          if (b.jumlah > 0 || b.bulat.checked) out.push({ faktur_id: b.faktur_id, jumlah: b.jumlah, ...(b.bulat.checked ? { bulatkan: true } : {}) });
         }
         const total = out.reduce((s, b) => s + b.jumlah, 0);
         if (total > jumlahFn() + 0.001) throw new Error('Jumlah yang dibagi melebihi jumlah pembayaran.');
@@ -4471,7 +4512,8 @@ async function hKeuangan(el) {
         await rpc('keuangan_ap_catat_bayar', { p_kode_toko: f.toko, p });
         const dibagi = bagi.reduce((s, b) => s + b.jumlah, 0);
         tutup();
-        toast(dibagi < jumlah - 0.001 ? `Pembayaran dicatat. ${rpSen(jumlah - dibagi)} belum dibagi ke faktur.` : 'Pembayaran dicatat dan dibagi ke faktur.');
+        const nBulat = bagi.filter((b) => b.bulatkan).length;
+        toast(`${dibagi < jumlah - 0.001 ? `Pembayaran dicatat. ${rpSen(jumlah - dibagi)} belum dibagi ke faktur.` : 'Pembayaran dicatat dan dibagi ke faktur.'}${nBulat ? ` Sisa ${num(nBulat)} nota dibulatkan (lunas).` : ''}`);
         muat();
       } }],
       onBuka: (m) => {
@@ -4522,7 +4564,8 @@ async function hKeuangan(el) {
         const bagi = isian.bagi();
         if (!bagi.length) { toast('Isi jumlah untuk faktur yang dibayar.', 'bad'); return; }
         await rpc('keuangan_ap_bagi', { p_pembayaran_id: y.id, p_bagi: bagi });
-        tutup(); toast('Pembagian disimpan.'); muat();
+        const nBulat = bagi.filter((b) => b.bulatkan).length;
+        tutup(); toast(`Pembagian disimpan.${nBulat ? ` Sisa ${num(nBulat)} nota dibulatkan (lunas).` : ''}`); muat();
       } }],
       onBuka: (m) => { isian = isianBagi($('#bgFaktur', m), rows, () => Number(y.belum)); },
     });
