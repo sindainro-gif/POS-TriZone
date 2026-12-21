@@ -1712,31 +1712,26 @@ function pdfTeks(halaman) {
     await page.waitForSelector('#kuBaru');
     ok('AR: hanya menu Keuangan tab Faktur & Pembayaran, tanpa pencocokan buku & batal pembayaran, halaman lain dialihkan');
 
-    // Keuangan (admin kantor): bisa melihat dan membuat jurnal, saldo awal & batal jurnal hanya owner
+    // Admin kantor: tanpa Ringkasan, Penjualan, Keuangan; halaman pertama & alamat yang tidak boleh = Stok & Barang
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('admin@contoh.local', 'admin123');
-    assert.ok((await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h))).includes('keuangan'));
-    await buka('keuangan');
-    await page.waitForSelector('#kuIsi .alert.ok');
-    await page.click('#kuTab [data-t="pengaturan"]');
-    await page.waitForSelector('#kuSa tr[data-akun="1101"] .saD');
-    assert.match(await page.textContent('#kuIsi'), /Hanya owner yang bisa mengubah saldo awal/);
-    assert.strictEqual(await page.inputValue('#kuSa tr[data-akun="1101"] .saD'), '1.000.000');
-    assert.deepStrictEqual([await page.$eval('#kuSa tr[data-akun="1101"] .saD', (i) => i.disabled), await page.locator('#kuSimpanSa').count()], [true, 0]);
-    await page.click('#kuTab [data-t="jurnal"]');
-    await page.waitForSelector('#kuBaru');
-    await page.waitForSelector('#kuIsi tbody tr');
-    assert.strictEqual(await page.locator('#kuIsi [data-batal]').count(), 0, 'admin kantor tidak bisa membatalkan jurnal');
-    await page.click('#kuTab [data-t="bank"]');
-    await page.waitForSelector('#kuIsi [data-rek="1104"]');
-    await page.waitForSelector('#kuUpload');
-    assert.deepStrictEqual([await page.locator('#kuIsi [data-batal-up]').count(), await page.locator('#kuIsi [data-nomor]').count()], [0, 0],
-      'admin kantor: tanpa batal upload & ubah nomor rekening');
+    assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'admin kantor: halaman pertama');
+    assert.deepStrictEqual(await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h)), ['pesanan', 'stok', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten']);
+    for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
+      await page.goto(`${BASE}/#laporan`);
+      await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));
+      await page.goto(`${BASE}/#${hal}`);
+      await page.waitForFunction(() => /Stok & Barang/.test(document.querySelector('#isi h1')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+      assert.match(await page.textContent('#isi h1'), /Stok & Barang/, `admin kantor: #${hal} dialihkan`);
+    }
+    // Pekerjaan kantor tetap bisa: tab Opname dari kantor & Master Barang
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'so', 'selisih', 'barang']);
+    await shot('08z-admin-kantor-tanpa-ringkasan');
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('owner@contoh.local', 'owner123');
-    ok('keuangan (admin kantor): melihat neraca & jurnal, saldo awal terkunci, tanpa tombol batal jurnal; tab Bank tanpa batal upload & ubah nomor rekening');
+    ok('admin kantor: menu tanpa Ringkasan, Penjualan & Keuangan, halaman pertama Stok & Barang, alamat yang tidak boleh dialihkan, tab kantor di Stok & Barang tetap ada');
 
     assert.strictEqual(await page.locator('.nav a[data-h="principal"]').count(), 0, 'menu Principal sudah dihapus');
     await buka('asisten');
@@ -2031,7 +2026,7 @@ function pdfTeks(halaman) {
     await page.click('#kuAturan');
     await page.waitForSelector('#arIsi table');
     assert.deepStrictEqual([await page.locator('.modal-kaki button:has-text("Aturan baru")').count(), await page.locator('#arIsi [data-ubah]').count()], [0, 0]);
-    assert.match(await page.textContent('.modal'), /Aturan diubah oleh owner \/ admin kantor/);
+    assert.match(await page.textContent('.modal'), /Aturan diubah oleh owner\./);
     await page.click('.modal-kaki .btn.primary');
     await shot('13b-pemilik-keuangan');
     ok('pemilik toko + keuangan: owner memberi toko utama + toko lain (centang, cabut, kembalikan), menu toko + Keuangan, data dua tokonya, Keuangan dua toko dengan saldo awal & pengaturan bisa diubah, aturan bank semua toko tidak bisa diubah, halaman kantor dialihkan');

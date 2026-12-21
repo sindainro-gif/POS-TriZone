@@ -143,7 +143,8 @@ const isOwner = () => peran() === 'owner';
 const isStafToko = () => peran() === 'staf_toko';
 // Akun toko: satu toko utama (kode_toko) + toko tambahan (toko_lain)
 const PERAN_TOKO = ['pemilik_toko', 'pemilik_keuangan', 'staf_toko'];
-// Menu Keuangan (neraca, jurnal): owner, admin kantor, dan pemilik toko + keuangan (hanya tokonya)
+// Menu Keuangan (neraca, jurnal): owner dan pemilik toko + keuangan (hanya tokonya). Admin kantor masih diizinkan database,
+// tetapi menunya disembunyikan (TANPA_MENU).
 const isKeuangan = () => ['owner', 'admin_kantor', 'pemilik_keuangan'].includes(peran());
 // Yang khusus owner di Keuangan (saldo awal, pengaturan, batal jurnal / upload): owner & pemilik toko + keuangan untuk tokonya
 const isOwnerKeuangan = () => ['owner', 'pemilik_keuangan'].includes(peran());
@@ -151,9 +152,9 @@ const isOwnerKeuangan = () => ['owner', 'pemilik_keuangan'].includes(peran());
 const isKeuanganKantor = () => ['owner', 'admin_kantor'].includes(peran());
 // AR: hanya Keuangan → Faktur & Pembayaran (faktur pemasok, pembayaran, dan pembagiannya)
 const isAR = () => peran() === 'ar';
-// Gudang (admin gudang): tanpa Ringkasan, Penjualan, dan Keuangan
-const isGudang = () => peran() === 'gudang';
-const TANPA_GUDANG = ['ringkasan', 'penjualan', 'keuangan'];
+// Gudang (admin gudang) & admin kantor: menu Ringkasan, Penjualan, dan Keuangan disembunyikan; halaman pertama = Stok & Barang
+const TANPA_MENU = { gudang: ['ringkasan', 'penjualan', 'keuangan'], admin_kantor: ['ringkasan', 'penjualan', 'keuangan'] };
+const tanpaMenu = () => TANPA_MENU[peran()] || [];
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
 const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
@@ -242,7 +243,7 @@ const HALAMAN = [
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
 const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id) : isAR() ? h.id === 'keuangan'
-  : isGudang() && TANPA_GUDANG.includes(h.id) ? false
+  : tanpaMenu().includes(h.id) ? false
   : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
   || (h.untuk === 'keuangan' && isKeuangan()));
 
@@ -3859,7 +3860,7 @@ async function hKeuangan(el) {
     dlg = modal({
       judul: 'Aturan akun mutasi bank', lebar: true,
       isi: `<p class="muted small" style="margin-top:0">Mutasi yang keterangannya cocok langsung diberi akun. Bila beberapa aturan cocok, yang urutannya paling kecil dipakai.
-          Aturan berlaku untuk semua toko; akun yang dipilih sendiri di daftar mutasi tidak diubah.${isKeuanganKantor() ? '' : ' Aturan diubah oleh owner / admin kantor.'}</p>
+          Aturan berlaku untuk semua toko; akun yang dipilih sendiri di daftar mutasi tidak diubah.${isKeuanganKantor() ? '' : ' Aturan diubah oleh owner.'}</p>
         <div id="arIsi"><div class="kosong">Memuat…</div></div>`,
       aksi: [{ label: 'Pakai ulang aturan', onClick: async () => {
         const n = await rpc('keuangan_bank_terapkan_aturan', { p_kode_toko: f.toko });
@@ -4680,8 +4681,8 @@ async function route() {
   if (id === 'opname') { S.tabStok = 'kantor'; id = 'stok'; }
   if (id === 'pembatalan') { S.tabPenjualan = 'batal'; id = 'penjualan'; }
   if (id === 'retur') { S.tabKiriman = 'toko'; id = 'kiriman'; } // menu Retur Barang sudah digabung ke Surat Jalan & Retur // menu Pembatalan Nota sudah ada di Penjualan → Pembatalan
-  // Halaman yang tidak boleh dibuka (mis. Ringkasan untuk gudang) → Stok & Barang bila boleh, selain itu menu pertama
-  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find((x) => x.id === 'stok' && boleh(x) && isGudang()) || HALAMAN.find(boleh) || HALAMAN[0];
+  // Halaman yang tidak boleh dibuka (mis. Ringkasan untuk gudang / admin kantor) → Stok & Barang bila boleh, selain itu menu pertama
+  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find((x) => x.id === 'stok' && boleh(x) && tanpaMenu().length) || HALAMAN.find(boleh) || HALAMAN[0];
   $$('.nav a').forEach((a) => a.classList.toggle('aktif', a.dataset.h === h.id));
   document.title = `${h.judul} · Mother Base`;
   const el = $('#isi');
