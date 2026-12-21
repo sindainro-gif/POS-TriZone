@@ -310,13 +310,14 @@ function pdfTeks(halaman) {
     ok('pesanan pelanggan: belum diambil (tanda lewat, deposit tertahan), semua status, filter toko & cari, rincian batal, CSV');
 
     const menuKantor = await page.$$eval('.nav a[data-h]', (a) => a.map((x) => x.dataset.h));
-    assert.ok(menuKantor.includes('stok') && !menuKantor.includes('opname'), 'Stock Opname digabung ke menu Stok & Barang');
-    // Alamat lama #opname membuka tab Opname dari kantor di Stok & Barang
+    assert.ok(menuKantor.includes('stok') && menuKantor.indexOf('penyesuaian') === menuKantor.indexOf('stok') + 1 && !menuKantor.includes('opname'), 'Stock Opname ada di menu Penyesuaian');
+    // Alamat lama #opname membuka tab Opname dari kantor di menu Penyesuaian
     await page.evaluate(() => { location.hash = 'opname'; });
     await page.waitForSelector('#okToko');
-    assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'stok');
+    assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'penyesuaian');
+    assert.match(await page.textContent('#isi h1'), /Penyesuaian/);
     assert.strictEqual(await page.$eval('#stTab .aktif', (b) => b.dataset.t), 'kantor');
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['kantor', 'sesuai', 'so', 'selisih']);
     await shot('03-stok-tab-opname');
     await page.click('#stTab [data-t="so"]');
     await page.waitForSelector('[data-so] [data-aksi="DISETUJUI"]');
@@ -1084,7 +1085,7 @@ function pdfTeks(halaman) {
     ok('retur barang: daftar retur toko, upload Rincian Retur Penjualan Accurate, pencocokan per barang (cocok, belum diinput, lebih), status dokumen, Excel');
 
     await buka('stok');
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'barang']);
     assert.ok(!(await page.$$eval('.nav a[data-h]', (a) => a.map((x) => x.dataset.h))).includes('barang'), 'Master Barang digabung ke Stok & Barang');
     await page.click('#stTab [data-t="cari"]');
     await page.fill('#stCari', 'keset');
@@ -1814,7 +1815,7 @@ function pdfTeks(halaman) {
     await page.waitForSelector('#lgEmail');
     await masuk('admin@contoh.local', 'admin123');
     assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'admin kantor: halaman pertama');
-    assert.deepStrictEqual(await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h)), ['pesanan', 'stok', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten']);
+    assert.deepStrictEqual(await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h)), ['pesanan', 'stok', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten']);
     for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
       await page.goto(`${BASE}/#laporan`);
       await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));
@@ -1822,8 +1823,11 @@ function pdfTeks(halaman) {
       await page.waitForFunction(() => /Stok & Barang/.test(document.querySelector('#isi h1')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       assert.match(await page.textContent('#isi h1'), /Stok & Barang/, `admin kantor: #${hal} dialihkan`);
     }
-    // Pekerjaan kantor tetap bisa: tab Opname dari kantor & Master Barang
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
+    // Pekerjaan kantor tetap bisa: Master Barang di Stok & Barang, opname & penyesuaian di menu Penyesuaian
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'barang']);
+    await buka('penyesuaian');
+    await page.waitForSelector('#stTab');
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['kantor', 'sesuai', 'so', 'selisih']);
     // Angka penjualan juga disembunyikan: Laporan tanpa kartu Penjualan, Pesanan tanpa nilai uang, Asisten tanpa contoh omzet
     await buka('laporan');
     assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())),
@@ -1932,7 +1936,7 @@ function pdfTeks(halaman) {
     assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'gudang: halaman pertama');
     assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'stok');
     const menuGudang = await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h));
-    assert.deepStrictEqual(menuGudang, ['pesanan', 'stok', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten'], menuGudang.join(','));
+    assert.deepStrictEqual(menuGudang, ['pesanan', 'stok', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten'], menuGudang.join(','));
     for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
       await page.goto(`${BASE}/#laporan`);
       await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));

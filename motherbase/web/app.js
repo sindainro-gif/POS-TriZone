@@ -237,6 +237,7 @@ const HALAMAN = [
   { id: 'penjualan', judul: 'Penjualan', ikon: '▤', untuk: 'semua' },
   { id: 'pesanan', judul: 'Pesanan Pelanggan', ikon: '⧉', untuk: 'semua' },
   { id: 'stok', judul: 'Stok & Barang', ikon: '▦', untuk: 'semua' },
+  { id: 'penyesuaian', judul: 'Penyesuaian', ikon: '±', untuk: 'kantor' },
   { id: 'laporan', judul: 'Laporan', ikon: '⇩', untuk: 'semua' },
   { id: 'keuangan', judul: 'Keuangan', ikon: '¤', untuk: 'keuangan' },
   { id: 'kiriman', judul: 'Surat Jalan & Retur', ikon: '⇄', untuk: 'kantor' },
@@ -365,10 +366,10 @@ async function hRingkasan(el) {
     ]);
     if (belum.length) li.push(['bad', `${belum.length} toko belum menutup shift ${fmtTgl(kemarin)}`, belum.map((b) => b.kode).join(', '), 'toko']);
     if (sj.length) li.push(['warn', `${sj.length} surat jalan perlu dicek`, '', 'kiriman', 'sj']);
-    if (so.length) li.push(['warn', `${so.length} stok opname menunggu review`, '', 'stok', 'so']);
+    if (so.length) li.push(['warn', `${so.length} stok opname menunggu review`, '', 'penyesuaian', 'so']);
     if (po.length) li.push([isOwner() ? 'warn' : 'info', `${po.length} usulan PO ${isOwner() ? 'menunggu persetujuan Anda' : 'menunggu persetujuan owner'}`, '', 'pembelian']);
     if (returBelum.length) li.push(['warn', `${returBelum.length} retur toko ke supplier belum diinput di Accurate`, [...new Set(returBelum.map((r) => r.kode_toko))].join(', '), 'kiriman', 'toko']);
-    if (opk.length) li.push(['warn', `${opk.length} opname kantor belum diterapkan toko (lebih dari 1 jam)`, [...new Set(opk.map((o) => o.kode_toko))].join(', '), 'stok', 'kantor']);
+    if (opk.length) li.push(['warn', `${opk.length} opname kantor belum diterapkan toko (lebih dari 1 jam)`, [...new Set(opk.map((o) => o.kode_toko))].join(', '), 'penyesuaian', 'kantor']);
     const lambat = S.toko.filter((t) => !t.kiriman_terakhir_at || Date.now() - new Date(t.kiriman_terakhir_at) > 26 * 3600e3);
     if (lambat.length && isKantor()) li.push(['info', `${lambat.length} toko belum mengirim data lebih dari sehari`, lambat.map((t) => t.kode).join(', '), 'toko']);
     if (batal.length) li.push(['info', `${batal.length} nota dibatalkan dalam 7 hari terakhir`, [...new Set(batal.map((b) => b.kode_toko))].join(', '), 'penjualan', 'batal']);
@@ -386,6 +387,7 @@ async function hRingkasan(el) {
     if (!a) return;
     const hal = a.getAttribute('href');
     if (hal === '#stok') S.tabStok = a.dataset.tab;
+    else if (hal === '#penyesuaian') S.tabPenyesuaian = a.dataset.tab;
     else if (hal === '#kiriman') S.tabKiriman = a.dataset.tab;
     else S.tabPenjualan = a.dataset.tab;
   });
@@ -746,19 +748,25 @@ async function detailPesanan(p) {
   });
 }
 
-// ---------------------------------------------------------------- Stok & Barang (termasuk stock opname & master barang)
-// Satu menu bertab: cari stok, stok lambat, mutasi & penerimaan; untuk kantor juga stock opname (opname dari kantor,
-// review SO toko, selisih vs Trizone) dan Master Barang. Alamat lama #opname / #barang membuka tab masing-masing.
-async function hStok(el) {
-  const daftar = [['cari', 'Cari stok'], ['lambat', 'Stok lambat'], ['dok', 'Mutasi & penerimaan'],
-    ...(isKantor() ? [['kantor', 'Opname dari kantor'], ['sesuai', 'Penyesuaian persediaan'], ['so', 'Review stok opname'], ['selisih', 'Selisih vs Trizone'], ['barang', 'Master Barang']] : [])];
+// ---------------------------------------------------------------- Stok & Barang, dan Penyesuaian (stock opname)
+// Dua menu bertab dari satu fungsi. Stok & Barang (grup 'stok'): cari stok, stok lambat, mutasi & penerimaan; untuk kantor
+// juga Master Barang. Penyesuaian (grup 'sesuai', kantor saja): opname dari kantor, penyesuaian persediaan, review SO toko,
+// selisih vs Trizone. Alamat lama #barang / #opname membuka tab masing-masing.
+const hPenyesuaian = (el) => hStok(el, { grup: 'sesuai' });
+async function hStok(el, { grup = 'stok' } = {}) {
+  const sesuai = grup === 'sesuai';
+  const kunciTab = sesuai ? 'tabPenyesuaian' : 'tabStok';
+  const daftar = sesuai ? [['kantor', 'Opname dari kantor'], ['sesuai', 'Penyesuaian persediaan'], ['so', 'Review stok opname'], ['selisih', 'Selisih vs Trizone']]
+    : [['cari', 'Cari stok'], ['lambat', 'Stok lambat'], ['dok', 'Mutasi & penerimaan'], ...(isKantor() ? [['barang', 'Master Barang']] : [])];
   // Tab terakhir diingat
-  let tab = daftar.some(([k]) => k === S.tabStok) ? S.tabStok : daftar[0][0];
-  el.innerHTML = `${head(isKantor() ? 'Stok & Barang' : 'Stok', isKantor()
-    ? 'Stok terkini tiap toko (dari Trizone), barang yang lama tidak terjual, riwayat mutasi & penerimaan toko; stock opname: opname dari kantor (tarik stok, hitung, kirim ke toko), penyesuaian persediaan per barang, review stok opname dari toko, selisih stok Trizone terhadap hitungan mother base; Master Barang: kode, barcode, harga jual, dan satuan untuk semua toko.'
-    : 'Stok terkini toko (dari Trizone), barang yang lama tidak terjual, dan riwayat mutasi & penerimaan toko.', tombolTarik('stTarik'))}
+  let tab = daftar.some(([k]) => k === S[kunciTab]) ? S[kunciTab] : daftar[0][0];
+  el.innerHTML = `${head(sesuai ? 'Penyesuaian' : isKantor() ? 'Stok & Barang' : 'Stok', sesuai
+    ? 'Mengubah dan memeriksa stok toko dari kantor: opname dari kantor (tarik stok, hitung, kirim ke toko), penyesuaian persediaan per barang, review stok opname dari toko, dan selisih stok Trizone terhadap hitungan mother base.'
+    : isKantor()
+      ? 'Stok terkini tiap toko (dari Trizone), barang yang lama tidak terjual, riwayat mutasi & penerimaan toko; Master Barang: kode, barcode, harga jual, dan satuan untuk semua toko.'
+      : 'Stok terkini toko (dari Trizone), barang yang lama tidak terjual, dan riwayat mutasi & penerimaan toko.', tombolTarik('stTarik'))}
     ${tabs('stTab', daftar, tab)}<div id="stIsi"></div>`;
-  pasangTabs(el, 'stTab', (t) => { tab = t; S.tabStok = t; tampil(); });
+  pasangTabs(el, 'stTab', (t) => { tab = t; S[kunciTab] = t; tampil(); });
   const isi = $('#stIsi', el);
   $('#stTarik', el).addEventListener('click', (e) => tarikData((S.filterStok && S.filterStok.toko) || null, () => tampil(), e.currentTarget));
 
@@ -4815,7 +4823,7 @@ async function hKeuangan(el) {
   tampil();
 }
 
-const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, laporan: hLaporan, keuangan: hKeuangan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
+const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, penyesuaian: hPenyesuaian, laporan: hLaporan, keuangan: hKeuangan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
 
 function tampilLogin(pesan = '') {
   $('#root').innerHTML = `<div class="login"><div class="card"><div class="brand" style="padding:0"><div class="brand-mark">MB</div><div><div class="brand-name">Mother Base</div><div class="brand-sub">Pusat data kantor</div></div></div>
@@ -4885,9 +4893,9 @@ let rute = 0;
 async function route() {
   if (!S.profil) return;
   let id = location.hash.replace(/^#/, '') || 'ringkasan';
-  // Menu Master Barang & Stock Opname sudah digabung ke Stok & Barang: alamat lama membuka tabnya
+  // Menu Master Barang sudah digabung ke Stok & Barang, Stock Opname ke Penyesuaian: alamat lama membuka tabnya
   if (id === 'barang') { S.tabStok = 'barang'; id = 'stok'; }
-  if (id === 'opname') { S.tabStok = 'kantor'; id = 'stok'; }
+  if (id === 'opname') { S.tabPenyesuaian = 'kantor'; id = 'penyesuaian'; }
   if (id === 'pembatalan') { S.tabPenjualan = 'batal'; id = 'penjualan'; }
   if (id === 'retur') { S.tabKiriman = 'toko'; id = 'kiriman'; } // menu Retur Barang sudah digabung ke Surat Jalan & Retur // menu Pembatalan Nota sudah ada di Penjualan → Pembatalan
   // Halaman yang tidak boleh dibuka (mis. Ringkasan untuk gudang / admin kantor) → Stok & Barang bila boleh, selain itu menu pertama
