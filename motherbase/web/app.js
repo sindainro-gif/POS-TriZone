@@ -751,11 +751,11 @@ async function detailPesanan(p) {
 // review SO toko, selisih vs Trizone) dan Master Barang. Alamat lama #opname / #barang membuka tab masing-masing.
 async function hStok(el) {
   const daftar = [['cari', 'Cari stok'], ['lambat', 'Stok lambat'], ['dok', 'Mutasi & penerimaan'],
-    ...(isKantor() ? [['kantor', 'Opname dari kantor'], ['so', 'Review stok opname'], ['selisih', 'Selisih vs Trizone'], ['barang', 'Master Barang']] : [])];
+    ...(isKantor() ? [['kantor', 'Opname dari kantor'], ['sesuai', 'Penyesuaian persediaan'], ['so', 'Review stok opname'], ['selisih', 'Selisih vs Trizone'], ['barang', 'Master Barang']] : [])];
   // Tab terakhir diingat
   let tab = daftar.some(([k]) => k === S.tabStok) ? S.tabStok : daftar[0][0];
   el.innerHTML = `${head(isKantor() ? 'Stok & Barang' : 'Stok', isKantor()
-    ? 'Stok terkini tiap toko (dari Trizone), barang yang lama tidak terjual, riwayat mutasi & penerimaan toko; stock opname: opname dari kantor (tarik stok, hitung, kirim ke toko), review stok opname dari toko, selisih stok Trizone terhadap hitungan mother base; Master Barang: kode, barcode, harga jual, dan satuan untuk semua toko.'
+    ? 'Stok terkini tiap toko (dari Trizone), barang yang lama tidak terjual, riwayat mutasi & penerimaan toko; stock opname: opname dari kantor (tarik stok, hitung, kirim ke toko), penyesuaian persediaan per barang, review stok opname dari toko, selisih stok Trizone terhadap hitungan mother base; Master Barang: kode, barcode, harga jual, dan satuan untuk semua toko.'
     : 'Stok terkini toko (dari Trizone), barang yang lama tidak terjual, dan riwayat mutasi & penerimaan toko.', tombolTarik('stTarik'))}
     ${tabs('stTab', daftar, tab)}<div id="stIsi"></div>`;
   pasangTabs(el, 'stTab', (t) => { tab = t; S.tabStok = t; tampil(); });
@@ -767,6 +767,7 @@ async function hStok(el) {
     isi.onclick = null;
     try {
       if (tab === 'kantor') return await opnameKantor();
+      if (tab === 'sesuai') return await penyesuaian();
       if (tab === 'so') return await reviewSo();
       if (tab === 'selisih') return await selisih();
       if (tab === 'cari') return await cari();
@@ -776,12 +777,266 @@ async function hStok(el) {
     } catch (e) { isi.innerHTML = `<div class="card"><div class="kosong">${esc(pesanError(e))}</div></div>`; }
   }
 
+  // Rincian & pembatalan dokumen opname kantor: dipakai tab Opname dari kantor dan tab Penyesuaian persediaan
+  const ZONA_OK = Object.fromEntries(MbOpnameKantor.ZONA.map((z) => [z.id, z.label]));
+  const STATUS_OK = { dikirim: ['warn', 'Menunggu toko'], diterapkan: ['ok', 'Diterapkan'], batal: ['', 'Batal'],
+    minta_batal: ['warn', 'Menunggu toko membatalkan'], dibatalkan: ['bad', 'Dibatalkan, stok dikembalikan'] };
+  async function detailOpk(r, { bolehBuat, segarkan, sebutan = 'Opname' }) {
+    const py = sebutan === 'Penyesuaian';
+    const baris = await ambilSemua(() => sb.from('opname_kantor_baris').select('baris_ke,sku,nama,patokan,fisik,selisih').eq('opname_id', r.id).order('baris_ke'));
+    const info = [['Toko', `${r.kode_toko} · ${namaToko(r.kode_toko)}`], ['Zona', ZONA_OK[r.zona] || r.zona], ['Stok patokan per', fmtWaktu(r.stok_per)],
+      ['Dibuat', `${fmtWaktu(r.dibuat_at)}${r.dibuat_oleh_nama ? ` oleh ${r.dibuat_oleh_nama}` : ''}`], [py ? 'Alasan' : 'Catatan', (py ? String(r.catatan || '').replace(/^Penyesuaian:\s*/, '') : r.catatan) || '-'],
+      ['Status', (STATUS_OK[r.status] || [])[1] || r.status]];
+    if (r.status === 'diterapkan') {
+      info.push(['Diterapkan di toko', `${fmtWaktu(r.diterapkan_at)}${r.no_op_toko ? ` · dokumen ${r.no_op_toko}` : ' · tidak ada barang yang dikenal toko'}`]);
+      if ((r.dilewati || []).length) info.push(['Dilewati (tidak ada di Daftar Barang toko)', r.dilewati.join(', ')]);
+    }
+    if (r.status === 'batal') info.push(['Dibatalkan', `${r.batal_oleh_nama || ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
+    if (['minta_batal', 'dibatalkan'].includes(r.status)) {
+      info.push(['Diterapkan di toko', `${fmtWaktu(r.diterapkan_at)}${r.no_op_toko ? ` · dokumen ${r.no_op_toko}` : ''}`]);
+      info.push(['Pembatalan diminta', `${fmtWaktu(r.batal_diminta_at)}${r.batal_diminta_nama ? ` oleh ${r.batal_diminta_nama}` : ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
+      info.push(['Stok dikembalikan di toko', r.status === 'dibatalkan'
+        ? `${fmtWaktu(r.dibatalkan_at)}${r.no_balik_toko ? ` · dokumen pembalik ${r.no_balik_toko}` : ' · tidak ada stok yang diubah'}`
+        : 'Belum: toko memproses dalam ±5 menit bila PC toko menyala & online (Trizone 1.23.28 atau lebih baru)']);
+    }
+    const aksi = [{ label: 'Tutup', kelas: 'primary' }];
+    if (bolehBuat && r.status === 'dikirim') {
+      aksi.unshift({ label: 'Batalkan', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batalOpk(r, segarkan, sebutan); } });
+    }
+    if (bolehBuat && r.status === 'diterapkan') {
+      aksi.unshift({ label: 'Batalkan & kembalikan stok', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batalOpk(r, segarkan, sebutan); } });
+    }
+    if (bolehBuat && r.status === 'minta_batal') {
+      aksi.unshift({ label: 'Urungkan pembatalan', onClick: async ({ tutup }) => {
+        await rpc('urungkan_batal_opname_kantor', { p_id: r.id });
+        tutup(); toast(`Pembatalan ${r.no_dok} diurungkan.`); segarkan();
+      } });
+    }
+    modal({
+      judul: `${sebutan} ${r.no_dok}`, lebar: true, aksi,
+      isi: `<table class="tbl" style="margin-bottom:12px"><tbody>${info.map(([k, v]) => `<tr><td class="muted" style="width:220px">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
+        ${tabel([{ k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama' },
+          { k: 'patokan', judul: py ? 'Stok sebelum' : 'Stok di file', num: true, fmt: (v) => num(v) }, { k: 'fisik', judul: py ? 'Stok jadi' : 'Fisik', num: true, fmt: (v) => num(v) },
+          { k: 'selisih', judul: py ? 'Penyesuaian' : 'Selisih', num: true, fmt: (v) => `<span class="pill ${Number(v) < 0 ? 'bad' : Number(v) > 0 ? 'warn' : ''}">${num(v)}</span>` }], baris)}`,
+    });
+  }
+  function batalOpk(r, segarkan, sebutan = 'Opname') {
+    const sudah = r.status === 'diterapkan';
+    modal({
+      judul: `Batalkan ${r.no_dok}`,
+      isi: `<p style="margin-top:0">${sudah
+        ? `${sebutan} ini <b>sudah diterapkan</b> di toko ${esc(r.kode_toko)}${r.no_op_toko ? ` (dokumen ${esc(r.no_op_toko)})` : ''}. Bila dibatalkan, toko membalik selisihnya:
+          stok tiap barang dikembalikan sebesar selisih opname ini (+${num(r.minus_qty)} / −${num(r.plus_qty)} Biji), penjualan &amp; mutasi sesudahnya tetap terhitung.
+          Toko memproses dalam ±5 menit bila PC toko menyala &amp; online (perlu Trizone 1.23.28 atau lebih baru). Dokumen tetap tercatat sebagai Dibatalkan.`
+        : 'Opname yang belum diterapkan toko dibatalkan. Bila toko ternyata sudah menerapkannya, status tetap menjadi Diterapkan.'}</p>
+        <label class="f">Alasan<input id="okAlasan" placeholder="mis. salah hitung rak 3"></label>`,
+      aksi: [{ label: 'Kembali' }, { label: sudah ? 'Batalkan & kembalikan stok' : `Batalkan ${sebutan.toLowerCase()}`, kelas: 'danger', onClick: async ({ tutup, el: m }) => {
+        await rpc('batal_opname_kantor', { p_id: r.id, p_alasan: $('#okAlasan', m).value });
+        tutup(); toast(sudah ? `${r.no_dok}: permintaan batal dikirim ke toko ${r.kode_toko}.` : `${r.no_dok} dibatalkan.`); segarkan();
+      } }],
+    });
+  }
+
+  // Penyesuaian persediaan: tambah / kurangi stok per barang & lokasi di satu toko tanpa file Excel. Dikirim lewat jalur
+  // opname dari kantor (buat_opname_kantor): patokan = stok kiriman terakhir toko, fisik = patokan + penyesuaian, jadi toko
+  // menambahkan selisihnya ke stok saat itu (penjualan sesudah stok ditarik tetap terhitung). Catatan dokumen diawali
+  // "Penyesuaian: " + alasan; riwayat, rincian, dan pembatalannya sama dengan opname kantor.
+  const AWALAN_PENYESUAIAN = 'Penyesuaian: ';
+  async function penyesuaian() {
+    const f = S.penyesuaian || (S.penyesuaian = { toko: (S.toko.find((t) => t.punya_kunci) || S.toko[0] || {}).kode || '', baris: [], alasan: '' });
+    const bolehBuat = ['owner', 'admin_kantor'].includes(peran());
+    const tanda = (v) => (Number(v) > 0 ? `+${num(v)}` : num(v));
+    isi.innerHTML = `${bolehBuat ? `<div class="card"><div class="card-head"><div><h2>Penyesuaian persediaan</h2>
+        <div class="muted small">Tambah atau kurangi stok satu atau beberapa barang di toko, tanpa file Excel (mis. sesudah stock opname, barang rusak, salah input).
+          Toko menerapkannya dalam ±5 menit bila PC toko menyala & online. Yang dikirim adalah <b>selisihnya</b>, jadi penjualan sesudah stok ditarik tetap terhitung.</div></div></div>
+        <div class="row" style="flex-wrap:wrap">${pilihToko('pyToko', f.toko, '')}${tombolTarik('pyTarik', 'Tarik stok terbaru')}</div>
+        <div class="muted small" id="pyStokPer" style="margin:8px 0"></div>
+        <div class="row" style="flex-wrap:wrap;align-items:end">
+          <label class="f" style="flex:2 1 240px;margin:0">Barang<input id="pyBarang" list="pyBarangList" placeholder="Kode / nama barang" autocomplete="off"></label>
+          <datalist id="pyBarangList"></datalist>
+          <label class="f" style="margin:0">Lokasi<select id="pyZona">${MbOpnameKantor.ZONA.map((z) => `<option value="${z.id}">${esc(z.label)}</option>`).join('')}</select></label>
+          <label class="f" style="margin:0;width:120px">Stok sekarang<input id="pyKini" disabled value="-"></label>
+          <label class="f" style="margin:0;width:120px">Tambah / kurang<input id="pySelisih" type="number" step="1" placeholder="mis. -3"></label>
+          <label class="f" style="margin:0;width:120px">Stok jadi<input id="pyJadi" type="number" step="1" placeholder="mis. 24"></label>
+          <button class="btn" id="pyTambah">Tambah ke daftar</button></div>
+        <div class="muted small" style="margin-top:6px">Isi <b>Tambah / kurang</b> (mis. 5 atau -3) atau <b>Stok jadi</b>; yang satunya terhitung sendiri. Satuan Biji.</div>
+        <div id="pyDaftarBaru" style="margin-top:12px"></div>
+        <div class="row" style="margin-top:12px;flex-wrap:wrap"><input id="pyAlasan" placeholder="Alasan (wajib), mis. hasil SO rak depan / barang pecah" maxlength="180" style="flex:1;min-width:240px" value="${esc(f.alasan)}">
+          <button class="btn primary" id="pyKirim">Kirim ke toko</button></div></div>`
+    : '<div class="alert" style="margin-bottom:14px">Penyesuaian persediaan dibuat oleh owner atau admin kantor. Riwayatnya bisa dilihat di bawah.</div>'}
+      <div class="card"><div class="card-head"><h2>Riwayat penyesuaian</h2></div><div id="pyRiwayat"><div class="kosong">Memuat…</div></div></div>`;
+
+    // ---- riwayat
+    const kolomRiwayat = [
+      { k: 'no_dok', judul: 'No. dokumen', fmt: (v) => `<span class="mono">${esc(v)}</span>` },
+      { k: 'kode_toko', judul: 'Toko', fmt: (v) => `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>` },
+      { k: 'zona', judul: 'Lokasi', fmt: (v) => esc(ZONA_OK[v] || v) },
+      { k: 'catatan', judul: 'Alasan', fmt: (v) => esc(String(v || '').slice(AWALAN_PENYESUAIAN.length)) },
+      { k: 'jumlah_barang', judul: 'Barang', num: true, fmt: (v) => num(v) },
+      { k: 'plus_qty', judul: 'Plus / minus', num: true, fmt: (v, r) => `${Number(v) ? `+${num(v)}` : '0'} / ${Number(r.minus_qty) ? `−${num(r.minus_qty)}` : '0'}` },
+      { k: 'status', judul: 'Status', fmt: (v, r) => `${pill(STATUS_OK, v)}${v === 'diterapkan' ? `<div class="muted small">${esc(fmtWaktu(r.diterapkan_at))}</div>` : ''}` },
+      { k: 'dibuat_at', judul: 'Dibuat', fmt: (v, r) => `${esc(fmtWaktu(v))}<div class="muted small">${esc(r.dibuat_oleh_nama || '')}</div>` },
+    ];
+    async function muatRiwayat() {
+      const box = $('#pyRiwayat', isi);
+      if (!box) return;
+      const rows = (await rpc('laporan_opname_kantor', { p_status: null, p_kode_toko: null, p_batas: 500 })).filter((r) => String(r.catatan || '').startsWith(AWALAN_PENYESUAIAN));
+      if (!box.isConnected) return;
+      box.innerHTML = tabel(kolomRiwayat, rows, { klik: true, kosong: 'Belum ada penyesuaian persediaan.' });
+      onBaris(box, rows, (r) => detailOpk(r, { bolehBuat, segarkan: muatRiwayat, sebutan: 'Penyesuaian' }));
+    }
+    if (!bolehBuat) return muatRiwayat();
+
+    // ---- buat penyesuaian
+    let data = null; // { kode, produk: Map(sku → baris stok_toko_per), per }
+    const stokKini = (sku, zona) => { const p = data && data.produk.get(sku); const z = MbOpnameKantor.ZONA.find((x) => x.id === zona); return p && z ? Math.round(Number(p[z.stok]) || 0) : null; };
+    const cariBarang = (teks) => {
+      const t = String(teks || '').trim().toUpperCase();
+      if (!t || !data) return null;
+      return data.produk.get(t) || [...data.produk.values()].find((p) => String(p.sku).toUpperCase() === t) || null;
+    };
+    const bulat = (v) => { const t = String(v).trim(); return /^[+-]?\d+$/.test(t) ? Number(t) : null; };
+    function gambarDaftar() {
+      const box = $('#pyDaftarBaru', isi);
+      const rows = f.baris.map((b) => { const p = data && data.produk.get(b.sku); const kini = stokKini(b.sku, b.zona); return { ...b, nama: p ? p.nama : '(tidak ada di toko ini)', kini, jadi: kini === null ? null : kini + b.selisih }; });
+      box.innerHTML = rows.length ? tabel([
+        { k: 'sku', judul: 'Kode', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama' },
+        { k: 'zona', judul: 'Lokasi', fmt: (v) => esc(ZONA_OK[v] || v) },
+        { k: 'kini', judul: 'Stok sekarang', num: true, fmt: (v) => (v === null ? '-' : num(v)) },
+        { k: 'selisih', judul: 'Penyesuaian', num: true, fmt: (v) => `<span class="pill ${v < 0 ? 'bad' : 'warn'}">${tanda(v)}</span>` },
+        { k: 'jadi', judul: 'Stok jadi', num: true, fmt: (v) => (v === null ? '-' : v < 0 ? `<span class="pill bad">${num(v)}</span>` : `<b>${num(v)}</b>`) },
+        { k: 'i', judul: '', fmt: (v, r) => `<button class="btn sm" data-hapus="${esc(`${r.sku}|${r.zona}`)}">Hapus</button>` }], rows)
+        : '<div class="kosong">Belum ada barang di daftar. Pilih barang, isi penyesuaiannya, lalu Tambah ke daftar.</div>';
+      $('#pyKirim', isi).textContent = `Kirim ke toko ${f.toko || ''}`.trim();
+    }
+    function isiKini() {
+      const p = cariBarang($('#pyBarang', isi).value);
+      const kini = p ? stokKini(p.sku, $('#pyZona', isi).value) : null;
+      $('#pyKini', isi).value = kini === null ? '-' : num(kini);
+      return kini;
+    }
+    async function muatStok() {
+      const kode = f.toko;
+      const infoEl = $('#pyStokPer', isi);
+      data = null;
+      infoEl.textContent = kode ? 'Memuat stok…' : 'Pilih toko.';
+      gambarDaftar();
+      if (!kode) return;
+      const r = await rpc('stok_toko_per', { p_kode_toko: kode, p_waktu: null });
+      if (kode !== f.toko || !infoEl.isConnected) return;
+      data = { kode, produk: new Map((r.baris || []).map((p) => [p.sku, p])), per: r.per_waktu };
+      const jam = data.per ? (Date.now() - new Date(data.per).getTime()) / 36e5 : 0;
+      infoEl.innerHTML = !data.per ? 'Belum ada data stok dari toko ini. Tekan Tarik stok terbaru, atau pastikan Trizone toko sudah tersambung.'
+        : `Stok sekarang = update terakhir toko <b>${esc(fmtWaktu(data.per))}</b> (${esc(relatif(data.per))}), ${num(data.produk.size)} barang.${jam >= 6
+          ? ' <b>Sudah lama</b>: angka Stok sekarang mungkin sudah berubah; tekan Tarik stok terbaru. Penyesuaian tetap menambah / mengurangi sebanyak yang diisi.' : ''}`;
+      isiKini();
+      gambarDaftar();
+    }
+    $('#pyToko', isi).addEventListener('change', (e) => {
+      if (f.baris.length) toast('Daftar penyesuaian dikosongkan karena toko diganti.');
+      f.toko = e.target.value; f.baris = [];
+      for (const id of ['#pyBarang', '#pySelisih', '#pyJadi']) $(id, isi).value = '';
+      muatStok();
+    });
+    $('#pyTarik', isi).addEventListener('click', (e) => {
+      if (!f.toko) return toast('Pilih toko dulu.', 'bad');
+      return tarikData(f.toko, async () => { await muatStok(); await muatRiwayat(); }, e.currentTarget);
+    });
+    $('#pyBarang', isi).addEventListener('input', (e) => {
+      const kata = e.target.value.trim().toUpperCase();
+      if (data && kata.length >= 2) {
+        const cocok = [];
+        for (const p of data.produk.values()) {
+          if (String(p.sku).toUpperCase().includes(kata) || String(p.nama || '').toUpperCase().includes(kata)) { cocok.push(p); if (cocok.length >= 30) break; }
+        }
+        $('#pyBarangList', isi).innerHTML = cocok.map((p) => `<option value="${esc(p.sku)}">${esc(p.nama || '')}</option>`).join('');
+      }
+      const kini = isiKini();
+      const d = bulat($('#pySelisih', isi).value);
+      if (kini !== null && d !== null) $('#pyJadi', isi).value = kini + d;
+    });
+    $('#pyZona', isi).addEventListener('change', () => {
+      const kini = isiKini();
+      const d = bulat($('#pySelisih', isi).value);
+      if (kini !== null && d !== null) $('#pyJadi', isi).value = kini + d;
+    });
+    $('#pySelisih', isi).addEventListener('input', (e) => {
+      const kini = isiKini();
+      const d = bulat(e.target.value);
+      $('#pyJadi', isi).value = kini !== null && d !== null ? kini + d : '';
+    });
+    $('#pyJadi', isi).addEventListener('input', (e) => {
+      const kini = isiKini();
+      const j = bulat(e.target.value);
+      $('#pySelisih', isi).value = kini !== null && j !== null ? j - kini : '';
+    });
+    $('#pyAlasan', isi).addEventListener('input', (e) => { f.alasan = e.target.value; });
+    $('#pyTambah', isi).addEventListener('click', () => {
+      if (!data || !data.per) return toast('Belum ada data stok dari toko ini. Tarik stok terbaru dulu.', 'bad');
+      const p = cariBarang($('#pyBarang', isi).value);
+      if (!p) return toast(`Barang tidak ada di Daftar Barang toko ${f.toko}. Ketik kode / nama lalu pilih dari daftar.`, 'bad');
+      const zona = $('#pyZona', isi).value;
+      const d = bulat($('#pySelisih', isi).value);
+      if (d === null) return toast('Isi Tambah / kurang atau Stok jadi dengan bilangan bulat (Biji).', 'bad');
+      if (d === 0) return toast('Penyesuaian 0: stok tidak berubah.', 'bad');
+      const lama = f.baris.findIndex((b) => b.sku === p.sku && b.zona === zona);
+      if (lama >= 0) { f.baris[lama].selisih = d; toast(`${p.sku} ${ZONA_OK[zona]} sudah ada di daftar: penyesuaiannya diganti.`); } else f.baris.push({ sku: p.sku, zona, selisih: d });
+      for (const id of ['#pyBarang', '#pySelisih', '#pyJadi']) $(id, isi).value = '';
+      $('#pyKini', isi).value = '-';
+      gambarDaftar();
+      $('#pyBarang', isi).focus();
+      return undefined;
+    });
+    $('#pyDaftarBaru', isi).addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-hapus]');
+      if (!btn) return;
+      f.baris = f.baris.filter((b) => `${b.sku}|${b.zona}` !== btn.dataset.hapus);
+      gambarDaftar();
+    });
+    $('#pyKirim', isi).addEventListener('click', async (e) => {
+      const tombol = e.currentTarget;
+      if (!data || !data.per) return toast('Belum ada data stok dari toko ini. Tarik stok terbaru dulu.', 'bad');
+      if (!f.baris.length) return toast('Daftar penyesuaian masih kosong.', 'bad');
+      const hilang = f.baris.filter((b) => !data.produk.has(b.sku));
+      if (hilang.length) return toast(`Barang tidak ada di Daftar Barang toko ${data.kode}: ${hilang.map((b) => b.sku).join(', ')}. Hapus dari daftar dulu.`, 'bad');
+      const alasan = $('#pyAlasan', isi).value.trim();
+      if (alasan.length < 3) return toast('Isi alasan penyesuaian (minimal 3 huruf).', 'bad');
+      const stokPer = MbOpnameKantor.teksWib(data.per);
+      const dok = MbOpnameKantor.ZONA.map((z) => ({ zona: z.id, label: z.label, stok_per: stokPer,
+        baris: f.baris.filter((b) => b.zona === z.id).map((b) => { const patokan = stokKini(b.sku, b.zona); return { sku: b.sku, patokan, fisik: patokan + b.selisih }; }) })).filter((d) => d.baris.length);
+      const plus = f.baris.reduce((a, b) => a + Math.max(b.selisih, 0), 0);
+      const minus = f.baris.reduce((a, b) => a + Math.max(-b.selisih, 0), 0);
+      const ok = await konfirmasi(`Kirim penyesuaian ke ${data.kode}`, `Stok Trizone <b>${esc(data.kode)} · ${esc(namaToko(data.kode))}</b> akan diubah: ${dok.map((d) => `${esc(d.label)} ${num(d.baris.length)} barang`).join(', ')}
+        (tambah ${num(plus)}, kurang ${num(minus)} Biji). Alasan: <b>${esc(alasan)}</b>. Lanjutkan?`, 'Kirim penyesuaian');
+      if (!ok) return undefined;
+      tombol.disabled = true;
+      try {
+        const hasil = await rpc('buat_opname_kantor', { p_kode_toko: data.kode, p_catatan: `${AWALAN_PENYESUAIAN}${alasan}`,
+          p_dok: dok.map((d) => ({ zona: d.zona, stok_per: d.stok_per, baris: d.baris })) });
+        toast(`Penyesuaian ${hasil.map((x) => x.no_dok).join(', ')} dikirim ke ${data.kode}. Diterapkan toko dalam ±5 menit.`, 'ok');
+        f.baris = []; f.alasan = '';
+        $('#pyAlasan', isi).value = '';
+        gambarDaftar();
+        await muatRiwayat();
+        pantauKiriman([data.kode], async () => { await muatStok(); await muatRiwayat(); }, $('#pyTarik', isi));
+      } catch (err) {
+        const pesan = pesanError(err);
+        toast(/sudah diopname kantor setelah stok|masih menunggu toko|Toko sudah membuat stok opname/.test(pesan)
+          ? `Ada barang di daftar yang stoknya baru saja diubah lewat opname / penyesuaian lain, atau masih menunggu toko. Tekan "Tarik stok terbaru", tunggu data masuk, lalu kirim lagi. (${pesan})` : pesan, 'bad');
+      } finally { if (tombol.isConnected) tombol.disabled = false; }
+      return undefined;
+    });
+
+    await Promise.all([muatStok(), muatRiwayat()]);
+    return undefined;
+  }
+
+
   async function opnameKantor() {
     const f = S.opnameKantor || (S.opnameKantor = { toko: (S.toko.find((t) => t.punya_kunci) || S.toko[0] || {}).kode || '', kategori: '', merk: '', status: '', waktu: '' });
     const bolehBuat = ['owner', 'admin_kantor'].includes(peran());
-    const ZONA = Object.fromEntries(MbOpnameKantor.ZONA.map((z) => [z.id, z.label]));
-    const STATUS = { dikirim: ['warn', 'Menunggu toko'], diterapkan: ['ok', 'Diterapkan'], batal: ['', 'Batal'],
-      minta_batal: ['warn', 'Menunggu toko membatalkan'], dibatalkan: ['bad', 'Dibatalkan, stok dikembalikan'] };
+    const ZONA = ZONA_OK;
+    const STATUS = STATUS_OK;
     const tanda = (v, t) => (Number(v) ? `${t}${num(v)}` : '0');
     isi.innerHTML = `${bolehBuat ? `<div class="card"><div class="card-head"><div><h2>Buat opname dari kantor</h2>
         <div class="muted small">Fisik dihitung orang kantor; hasilnya langsung mengubah stok Trizone toko (tidak lewat toko).</div></div></div>
@@ -828,60 +1083,7 @@ async function hStok(el) {
       box.innerHTML = tabel(kolom, rows, { klik: true, kosong: 'Belum ada opname dari kantor.' });
       onBaris(box, rows, detail);
     }
-    async function detail(r) {
-      const baris = await ambilSemua(() => sb.from('opname_kantor_baris').select('baris_ke,sku,nama,patokan,fisik,selisih').eq('opname_id', r.id).order('baris_ke'));
-      const info = [['Toko', `${r.kode_toko} · ${namaToko(r.kode_toko)}`], ['Zona', ZONA[r.zona] || r.zona], ['Stok patokan per', fmtWaktu(r.stok_per)],
-        ['Dibuat', `${fmtWaktu(r.dibuat_at)}${r.dibuat_oleh_nama ? ` oleh ${r.dibuat_oleh_nama}` : ''}`], ['Catatan', r.catatan || '-'],
-        ['Status', (STATUS[r.status] || [])[1] || r.status]];
-      if (r.status === 'diterapkan') {
-        info.push(['Diterapkan di toko', `${fmtWaktu(r.diterapkan_at)}${r.no_op_toko ? ` · dokumen ${r.no_op_toko}` : ' · tidak ada barang yang dikenal toko'}`]);
-        if ((r.dilewati || []).length) info.push(['Dilewati (tidak ada di Daftar Barang toko)', r.dilewati.join(', ')]);
-      }
-      if (r.status === 'batal') info.push(['Dibatalkan', `${r.batal_oleh_nama || ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
-      if (['minta_batal', 'dibatalkan'].includes(r.status)) {
-        info.push(['Diterapkan di toko', `${fmtWaktu(r.diterapkan_at)}${r.no_op_toko ? ` · dokumen ${r.no_op_toko}` : ''}`]);
-        info.push(['Pembatalan diminta', `${fmtWaktu(r.batal_diminta_at)}${r.batal_diminta_nama ? ` oleh ${r.batal_diminta_nama}` : ''}${r.batal_alasan ? ` · ${r.batal_alasan}` : ''}`]);
-        info.push(['Stok dikembalikan di toko', r.status === 'dibatalkan'
-          ? `${fmtWaktu(r.dibatalkan_at)}${r.no_balik_toko ? ` · dokumen pembalik ${r.no_balik_toko}` : ' · tidak ada stok yang diubah'}`
-          : 'Belum: toko memproses dalam ±5 menit bila PC toko menyala & online (Trizone 1.23.28 atau lebih baru)']);
-      }
-      const aksi = [{ label: 'Tutup', kelas: 'primary' }];
-      if (bolehBuat && r.status === 'dikirim') {
-        aksi.unshift({ label: 'Batalkan', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batal(r); } });
-      }
-      if (bolehBuat && r.status === 'diterapkan') {
-        aksi.unshift({ label: 'Batalkan & kembalikan stok', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batal(r); } });
-      }
-      if (bolehBuat && r.status === 'minta_batal') {
-        aksi.unshift({ label: 'Urungkan pembatalan', onClick: async ({ tutup }) => {
-          await rpc('urungkan_batal_opname_kantor', { p_id: r.id });
-          tutup(); toast(`Pembatalan ${r.no_dok} diurungkan.`); muatDaftar();
-        } });
-      }
-      modal({
-        judul: `Opname ${r.no_dok}`, lebar: true, aksi,
-        isi: `<table class="tbl" style="margin-bottom:12px"><tbody>${info.map(([k, v]) => `<tr><td class="muted" style="width:220px">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
-          ${tabel([{ k: 'sku', judul: 'SKU', fmt: (v) => `<span class="mono">${esc(v)}</span>` }, { k: 'nama', judul: 'Nama' },
-            { k: 'patokan', judul: 'Stok di file', num: true, fmt: (v) => num(v) }, { k: 'fisik', judul: 'Fisik', num: true, fmt: (v) => num(v) },
-            { k: 'selisih', judul: 'Selisih', num: true, fmt: (v) => `<span class="pill ${Number(v) < 0 ? 'bad' : Number(v) > 0 ? 'warn' : ''}">${num(v)}</span>` }], baris)}`,
-      });
-    }
-    function batal(r) {
-      const sudah = r.status === 'diterapkan';
-      modal({
-        judul: `Batalkan ${r.no_dok}`,
-        isi: `<p style="margin-top:0">${sudah
-          ? `Opname ini <b>sudah diterapkan</b> di toko ${esc(r.kode_toko)}${r.no_op_toko ? ` (dokumen ${esc(r.no_op_toko)})` : ''}. Bila dibatalkan, toko membalik selisihnya:
-            stok tiap barang dikembalikan sebesar selisih opname ini (+${num(r.minus_qty)} / −${num(r.plus_qty)} Biji), penjualan &amp; mutasi sesudahnya tetap terhitung.
-            Toko memproses dalam ±5 menit bila PC toko menyala &amp; online (perlu Trizone 1.23.28 atau lebih baru). Dokumen tetap tercatat sebagai Dibatalkan.`
-          : 'Opname yang belum diterapkan toko dibatalkan. Bila toko ternyata sudah menerapkannya, status tetap menjadi Diterapkan.'}</p>
-          <label class="f">Alasan<input id="okAlasan" placeholder="mis. salah hitung rak 3"></label>`,
-        aksi: [{ label: 'Kembali' }, { label: sudah ? 'Batalkan & kembalikan stok' : 'Batalkan opname', kelas: 'danger', onClick: async ({ tutup, el: m }) => {
-          await rpc('batal_opname_kantor', { p_id: r.id, p_alasan: $('#okAlasan', m).value });
-          tutup(); toast(sudah ? `${r.no_dok}: permintaan batal dikirim ke toko ${r.kode_toko}.` : `${r.no_dok} dibatalkan.`); muatDaftar();
-        } }],
-      });
-    }
+    const detail = (r) => detailOpk(r, { bolehBuat, segarkan: muatDaftar });
     $('#okStatus', isi).addEventListener('change', (e) => { f.status = e.target.value; muatDaftar(); });
     if (!bolehBuat) return muatDaftar();
 

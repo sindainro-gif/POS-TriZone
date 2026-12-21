@@ -316,7 +316,7 @@ function pdfTeks(halaman) {
     await page.waitForSelector('#okToko');
     assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'stok');
     assert.strictEqual(await page.$eval('#stTab .aktif', (b) => b.dataset.t), 'kantor');
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'so', 'selisih', 'barang']);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
     await shot('03-stok-tab-opname');
     await page.click('#stTab [data-t="so"]');
     await page.waitForSelector('[data-so] [data-aksi="DISETUJUI"]');
@@ -498,6 +498,103 @@ function pdfTeks(halaman) {
     await page.click('.modal .tutup');
     await page.selectOption('#okStatus', '');
     ok('opname dari kantor: yang sudah diterapkan bisa dibatalkan, toko mengembalikan stok (selisih dibalik), status & dokumen pembalik tercatat');
+
+    // Penyesuaian persediaan: per barang & lokasi, tambah / kurang atau stok jadi, kirim, toko menerapkan, batal
+    await page.click('#stTab [data-t="sesuai"]');
+    await page.waitForSelector('#pyToko');
+    await page.selectOption('#pyToko', 'TRP');
+    await page.waitForFunction(() => /update terakhir toko/.test(document.querySelector('#pyStokPer').textContent));
+    // Stok terbaru dulu (kiriman baru sesudah opname / pembatalan tadi)
+    await new Promise((r) => setTimeout(r, 1100));
+    await page.click('#pyTarik');
+    await toastCocok(/Permintaan dikirim ke TRP/);
+    await tungguDb("select minta_update_at is not null from toko_status where kode_toko = 'TRP'", [true]);
+    assert.ok((await trp.mb.cekPermintaan()).kirim);
+    await page.waitForFunction(() => /Tarik stok terbaru/.test(document.querySelector('#pyTarik').textContent));
+    const angkaPy = (v) => Number(String(v).replace(/\./g, '').replace('−', '-').replace('+', ''));
+    // Barang yang belum pernah diopname kantor di uji ini (mesin uji berjam UTC, toko dianggap WIB: stok toko tampak 7 jam lebih lama,
+    // jadi barang yang baru diopname selalu ditahan). Ketik nama → pilihan; Tambah / kurang mengisi Stok jadi
+    await page.fill('#pyBarang', 'keranjang');
+    await page.waitForFunction(() => [...document.querySelectorAll('#pyBarangList option')].some((o) => o.value === 'PLJ-003'));
+    await page.fill('#pyBarang', 'plj-003');
+    const kiniEmber = angkaPy(await page.inputValue('#pyKini'));
+    assert.strictEqual(kiniEmber, pTrp('PLJ-003').floor_stock, 'stok sekarang = stok Trizone');
+    await page.fill('#pySelisih', '-2');
+    assert.strictEqual(await page.inputValue('#pyJadi'), String(kiniEmber - 2));
+    await page.click('#pyTambah');
+    // Stok jadi mengisi Tambah / kurang; lokasi lain
+    await page.fill('#pyBarang', 'PLJ-004');
+    await page.selectOption('#pyZona', 'warehouse');
+    const kiniGayung = angkaPy(await page.inputValue('#pyKini'));
+    assert.strictEqual(kiniGayung, pTrp('PLJ-004').warehouse_stock);
+    await page.fill('#pyJadi', String(kiniGayung + 3));
+    assert.strictEqual(await page.inputValue('#pySelisih'), '3');
+    await page.click('#pyTambah');
+    // Ditolak: barang tak dikenal, penyesuaian 0; baris yang sama diganti; Hapus
+    await page.fill('#pyBarang', 'TIDAK-ADA');
+    await page.fill('#pySelisih', '1');
+    await page.click('#pyTambah');
+    await toastCocok(/tidak ada di Daftar Barang toko TRP/);
+    await page.fill('#pyBarang', 'PLJ-005');
+    await page.fill('#pySelisih', '0');
+    await page.click('#pyTambah');
+    await toastCocok(/Penyesuaian 0/);
+    await page.fill('#pySelisih', '4');
+    await page.click('#pyTambah');
+    await page.fill('#pyBarang', 'PLJ-005');
+    await page.selectOption('#pyZona', 'warehouse');
+    await page.fill('#pySelisih', '1');
+    await page.click('#pyTambah');
+    await toastCocok(/sudah ada di daftar: penyesuaiannya diganti/);
+    assert.strictEqual(await page.$$eval('#pyDaftarBaru tbody tr', (x) => x.length), 3);
+    await page.click('#pyDaftarBaru tr:has-text("PLJ-005") [data-hapus]');
+    const daftarPy = await page.$$eval('#pyDaftarBaru tbody tr', (x) => x.map((tr) => [...tr.children].slice(0, 6).map((td) => td.textContent.trim())));
+    assert.deepStrictEqual(daftarPy.map((r) => [r[0], r[2], angkaPy(r[3]), angkaPy(r[4]), angkaPy(r[5])]),
+      [['PLJ-003', 'Display Toko', kiniEmber, -2, kiniEmber - 2], ['PLJ-004', 'Gudang Utama', kiniGayung, 3, kiniGayung + 3]]);
+    await shot('03e3-penyesuaian-persediaan');
+    // Alasan wajib; kirim
+    await page.click('#pyKirim');
+    await toastCocok(/Isi alasan penyesuaian/);
+    await page.fill('#pyAlasan', 'Hasil SO rak depan');
+    await page.click('#pyKirim');
+    assert.match(await page.textContent('.modal'), /Display Toko 1 barang, Gudang Utama 1 barang[\s\S]*tambah 3, kurang 2 Biji[\s\S]*Hasil SO rak depan/);
+    await page.click('.modal-kaki .btn.primary');
+    await toastCocok(/Penyesuaian OPK-\d{8}-\d{3}, OPK-\d{8}-\d{3} dikirim ke TRP/);
+    const dokPy = await db(`select o.id, o.zona, o.status, o.catatan, b.sku, b.patokan::int as patokan, b.fisik::int as fisik
+      from opname_kantor o join opname_kantor_baris b on b.opname_id = o.id where o.catatan like 'Penyesuaian:%' order by o.id`);
+    assert.deepStrictEqual(dokPy.map((d) => [d.zona, d.status, d.catatan, d.sku, d.patokan, d.fisik]),
+      [['floor', 'dikirim', 'Penyesuaian: Hasil SO rak depan', 'PLJ-003', kiniEmber, kiniEmber - 2],
+        ['warehouse', 'dikirim', 'Penyesuaian: Hasil SO rak depan', 'PLJ-004', kiniGayung, kiniGayung + 3]]);
+    assert.strictEqual(await page.$$eval('#pyDaftarBaru tbody tr', (x) => x.length), 0, 'daftar dikosongkan setelah kirim');
+    // Toko menjual 1 Ember sebelum penyesuaian masuk: tetap terhitung
+    trp.svc.checkout({ items: [{ sku: 'PLJ-003', qty: 1 }], payment_method: 'Tunai', cash_received: 100000 });
+    const jawabPy = await trp.mb.cekPermintaan();
+    assert.strictEqual(jawabPy.opname.length, 2, JSON.stringify(jawabPy));
+    assert.strictEqual(pTrp('PLJ-003').floor_stock, kiniEmber - 1 - 2);
+    assert.strictEqual(pTrp('PLJ-004').warehouse_stock, kiniGayung + 3);
+    await page.waitForFunction(() => [...document.querySelectorAll('#pyRiwayat tbody tr')].filter((tr) => /Diterapkan/.test(tr.textContent)).length === 2, null, { timeout: 15000 });
+    assert.match(await page.textContent('#pyRiwayat'), /Hasil SO rak depan/);
+    assert.doesNotMatch(await page.textContent('#pyRiwayat'), /Opname rak plastik/, 'opname biasa tidak masuk riwayat penyesuaian');
+    // Rincian & batal dari riwayat penyesuaian → toko mengembalikan stok
+    await page.click('#pyRiwayat tr.klik:has-text("Gudang Utama")');
+    await page.waitForSelector('.modal');
+    const modalPy = await page.textContent('.modal');
+    assert.match(modalPy, /Penyesuaian OPK-[\s\S]*Alasan[\s\S]*Hasil SO rak depan[\s\S]*Stok sebelum[\s\S]*Stok jadi[\s\S]*Penyesuaian/);
+    assert.doesNotMatch(modalPy, /Penyesuaian: Hasil/);
+    await page.click('.modal-kaki button:has-text("Batalkan & kembalikan stok")');
+    await page.waitForSelector('#okAlasan');
+    assert.match(await page.textContent('.modal'), /Penyesuaian ini sudah diterapkan/);
+    await page.fill('#okAlasan', 'Salah barang');
+    await page.click('.modal-kaki .btn.danger');
+    await toastCocok(/permintaan batal dikirim ke toko TRP/);
+    await page.waitForFunction(() => /Menunggu toko membatalkan/.test(document.querySelector('#pyRiwayat').textContent));
+    assert.strictEqual((await trp.mb.cekPermintaan()).opnameBatal.length, 1);
+    assert.strictEqual(pTrp('PLJ-004').warehouse_stock, kiniGayung, 'penyesuaian +3 dibalik');
+    // Juga tampil di riwayat Opname dari kantor (dokumen yang sama)
+    await page.click('#stTab [data-t="kantor"]');
+    await page.waitForFunction(() => /OPK-/.test(document.querySelector('#okDaftar')?.textContent || ''));
+    assert.strictEqual(await page.$$eval('#okDaftar tbody tr', (x) => x.length), 4);
+    ok('penyesuaian persediaan: cari barang, tambah / kurang ↔ stok jadi, lokasi, validasi & hapus, alasan wajib, kirim per lokasi, toko menerapkan selisihnya (penjualan sesudahnya tetap terhitung), riwayat & rincian, batal mengembalikan stok');
 
     // Laporan → Stok (satu toko per zona; semua toko ringkasan + per toko)
     await buka('laporan');
@@ -987,7 +1084,7 @@ function pdfTeks(halaman) {
     ok('retur barang: daftar retur toko, upload Rincian Retur Penjualan Accurate, pencocokan per barang (cocok, belum diinput, lebih), status dokumen, Excel');
 
     await buka('stok');
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'so', 'selisih', 'barang']);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
     assert.ok(!(await page.$$eval('.nav a[data-h]', (a) => a.map((x) => x.dataset.h))).includes('barang'), 'Master Barang digabung ke Stok & Barang');
     await page.click('#stTab [data-t="cari"]');
     await page.fill('#stCari', 'keset');
@@ -1726,7 +1823,7 @@ function pdfTeks(halaman) {
       assert.match(await page.textContent('#isi h1'), /Stok & Barang/, `admin kantor: #${hal} dialihkan`);
     }
     // Pekerjaan kantor tetap bisa: tab Opname dari kantor & Master Barang
-    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'so', 'selisih', 'barang']);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (x) => x.map((b) => b.dataset.t)), ['cari', 'lambat', 'dok', 'kantor', 'sesuai', 'so', 'selisih', 'barang']);
     // Angka penjualan juga disembunyikan: Laporan tanpa kartu Penjualan, Pesanan tanpa nilai uang, Asisten tanpa contoh omzet
     await buka('laporan');
     assert.deepStrictEqual(await page.$$eval('#isi .card h2', (x) => x.map((h) => h.textContent.trim())),
