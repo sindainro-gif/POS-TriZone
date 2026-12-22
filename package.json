@@ -19,7 +19,8 @@
   },
   "devDependencies": {
     "electron": "32.2.0",
-    "electron-builder": "24.13.3"
+    "electron-builder": "24.13.3",
+    "supabase": "^3.2.0"
   },
   "build": {
     "appId": "id.pos.trizone",
@@ -35,5 +36,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "allowScripts": {
+    "supabase": true
   }
 }
