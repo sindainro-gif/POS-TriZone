@@ -808,6 +808,12 @@ async function hStok(el, { grup = 'stok' } = {}) {
         : 'Belum: toko memproses dalam ±5 menit bila PC toko menyala & online (Trizone 1.23.28 atau lebih baru)']);
     }
     const aksi = [{ label: 'Tutup', kelas: 'primary' }];
+    // Unduh Excel: lembar Barang (rincian per barang, angka tetap angka) dan lembar Info (data dokumen)
+    const kolomXl = ['SKU', 'Nama', py ? 'Stok sebelum' : 'Stok di file', py ? 'Stok jadi' : 'Fisik', py ? 'Penyesuaian' : 'Selisih'];
+    aksi.unshift({ label: 'Unduh Excel', onClick: () => unduhXlsxAoa(`${sebutan}_${r.no_dok}.xlsx`, [
+      ['Barang', [kolomXl, ...baris.map((b) => [b.sku, b.nama, Number(b.patokan), Number(b.fisik), Number(b.selisih)])], [14, 48, 14, 12, 12]],
+      ['Info', [[`${sebutan} ${r.no_dok}`, ''], ...info], [32, 80]],
+    ]) });
     if (bolehBuat && r.status === 'dikirim') {
       aksi.unshift({ label: 'Batalkan', kelas: 'danger', onClick: ({ tutup }) => { tutup(); batalOpk(r, segarkan, sebutan); } });
     }
