@@ -1075,9 +1075,6 @@ async function hStok(el, { grup = 'stok' } = {}) {
       { k: 'kode_toko', judul: 'Toko', fmt: (v) => `<b>${esc(v)}</b> <span class="muted">${esc(namaToko(v))}</span>` },
       { k: 'zona', judul: 'Zona', fmt: (v) => esc(ZONA[v] || v) },
       { k: 'stok_per', judul: 'Stok per', fmt: (v) => esc(fmtWaktu(v)) },
-      { k: 'jumlah_barang', judul: 'Barang', num: true, fmt: (v, r) => `${num(v)} dihitung<div class="muted small">${num(r.jumlah_selisih)} selisih</div>` },
-      { k: 'plus_qty', judul: 'Plus / minus', num: true, fmt: (v, r) => `${tanda(v, '+')} / ${tanda(r.minus_qty, '−')}` },
-      { k: 'nilai_selisih', judul: 'Nilai selisih', num: true, fmt: rp },
       { k: 'status', judul: 'Status', fmt: (v, r) => `${pill(STATUS, v)}${v === 'diterapkan' ? `<div class="muted small">${r.no_op_toko ? `<span class="mono">${esc(r.no_op_toko)}</span> · ` : ''}${esc(fmtWaktu(r.diterapkan_at))}</div>`
         : v === 'minta_batal' ? `<div class="muted small">diminta ${esc(fmtWaktu(r.batal_diminta_at))}${r.batal_diminta_nama ? ` oleh ${esc(r.batal_diminta_nama)}` : ''}</div>`
           : v === 'dibatalkan' ? `<div class="muted small">${r.no_balik_toko ? `<span class="mono">${esc(r.no_balik_toko)}</span> · ` : ''}${esc(fmtWaktu(r.dibatalkan_at))}</div>` : ''}` },
