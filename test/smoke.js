@@ -1168,25 +1168,23 @@ app.on('browser-window-created', (_e, win) => {
       await wait(800);
       await run(`document.querySelector('#mbCard').scrollIntoView()`);
       await shot('10b-pengaturan-mother-base');
-      // Stok Shopee: layar penuh, stok di bawah 3 diperingatkan, Esc kembali ke menu sebelumnya
-      const shopeePage = async () => ({ full: win.isFullScreen(), ...(await run(`(() => ({ view: state.view, sidebar: getComputedStyle(document.querySelector('.sidebar')).display,
-        width: document.querySelector('#view-shopee').offsetWidth, inner: window.innerWidth, items: [...document.querySelectorAll('.shp-item')].map((x) => x.dataset.sku + ':' + x.querySelector('.shp-qty').innerText + (x.classList.contains('warn-low') ? '!' : '')),
-        warn: document.querySelector('#shpWarn').classList.contains('hidden') ? '' : document.querySelector('#shpWarn').innerText }))()`)) });
+      // Stok Shopee: halaman biasa (menu samping tetap tampil), stok di bawah 3 diperingatkan
+      const shopeePage = () => run(`(() => ({ view: state.view, sidebar: getComputedStyle(document.querySelector('.sidebar')).display,
+        items: [...document.querySelectorAll('.shp-item')].map((x) => x.dataset.sku + ':' + x.querySelector('.shp-qty').innerText + (x.classList.contains('warn-low') ? '!' : '')),
+        warn: document.querySelector('#shpWarn').classList.contains('hidden') ? '' : document.querySelector('#shpWarn').innerText }))()`);
       const shopeeCheck = async (who, warnRe, shotName) => {
         const before = await run('state.view');
         await run(`document.querySelector('[data-view=shopee]').click()`);
         await wait(1500);
         const pg = await shopeePage();
         console.log(`stok Shopee (${who}):`, JSON.stringify(pg));
-        if (pg.view !== 'shopee' || !pg.full || pg.sidebar !== 'none' || pg.width !== pg.inner) throw new Error(`Stok Shopee tidak layar penuh untuk ${who}`);
+        if (pg.view !== 'shopee' || pg.sidebar === 'none' || win.isFullScreen()) throw new Error(`Stok Shopee tidak terbuka sebagai halaman biasa untuk ${who}`);
         if (pg.items.join() !== 'SHP-T1:1!,SHP-T2:2!,SHP-T3:3' || !/2 barang/.test(pg.warn) || !warnRe.test(pg.warn)) throw new Error(`isi / peringatan Stok Shopee salah untuk ${who}`);
         if (shotName) await shot(shotName);
         await run(`(() => { const s = document.querySelector('#shpSearch'); s.value = 'tiga'; s.dispatchEvent(new Event('input')); })()`);
         if ((await shopeePage()).items.join() !== 'SHP-T3:3') throw new Error('pencarian Stok Shopee salah');
-        for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
-        await wait(1200);
-        const after = await shopeePage();
-        if (after.view !== before || after.full || after.sidebar === 'none') throw new Error(`Esc tidak menutup Stok Shopee: ${JSON.stringify(after)}`);
+        await run(`go(${JSON.stringify(before)})`);
+        await wait(500);
       };
       svc.importRows([1, 2, 3].map((n) => ({ Barcode: `899777000000${n}`, SKU: `SHP-T${n}`, Nama_Barang: `Barang Shopee ${['Satu', 'Dua', 'Tiga'][n - 1]}`, Harga_Jual: 1000, Stok_Awal_Shopee: n })));
       await shopeeCheck('Admin', /pindahkan ke Gudang BS lewat menu Mutasi/, '10c-stok-shopee');

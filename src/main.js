@@ -1016,7 +1016,7 @@ const PUBLIC = new Set(['auth:status', 'auth:setup', 'auth:login', 'auth:logout'
   'conn:find', 'conn:use']); // Cari PC Server: juga di layar login (PC Server tak terjangkau = login biasa mungkin gagal)
 // Perintah yang tidak tercantum hanya untuk Admin
 const ACCESS = {
-  'settings:get': ALL, 'printer:list': ALL, 'stock:low': ALL, 'stock:shopee': ALL, 'window:fullscreen': ALL, 'shift:get': ALL,
+  'settings:get': ALL, 'printer:list': ALL, 'stock:low': ALL, 'stock:shopee': ALL, 'shift:get': ALL,
   'products:list': ALL, 'products:categories': ALL, 'products:get': ALL, 'products:findByCode': ALL, 'products:search': ALL,
   'products:pullMaster': ALL,
   'products:stockReport': ALL, // Unduh Laporan Stok (Excel) dari Daftar Barang
@@ -1160,7 +1160,6 @@ const handlers = {
   'rcDrafts:process': (a) => svc.processReceptionDraft(a),
   'rcDrafts:delete': (a) => svc.deleteReceptionDraft(a),
   'stock:low': (a) => svc.lowStock(a),
-  'window:fullscreen': ({ on } = {}) => { win.setFullScreen(!!on); },
   // Halaman Stok Shopee: saat MODE DARURAT memakai stok terakhir yang tersimpan di PC ini
   'stock:shopee': () => viaGudang(
     async () => ({ rows: await svc.listProducts({ filter: 'shopee', limit: 20000 }) }),
@@ -1375,8 +1374,6 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // Hanya muat ulang halaman aplikasi sendiri (setelah login / keluar) yang diizinkan
   win.webContents.on('will-navigate', (e, url) => { if (url !== win.webContents.getURL()) e.preventDefault(); });
-  // Halaman dimuat ulang (login / keluar) saat Stok Shopee terbuka: kembali ke ukuran jendela biasa
-  win.webContents.on('did-finish-load', () => { if (win.isFullScreen()) win.setFullScreen(false); });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 

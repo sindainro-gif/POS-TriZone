@@ -278,7 +278,6 @@ function go(view) {
   const prev = state.view;
   state.view = view;
   if (prev === 'shopee' && view !== 'shopee') views.shopee.hide();
-  if (view === 'shopee') views.shopee.from(prev); // Tutup / Esc kembali ke menu sebelumnya
   $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   views[view].show();
@@ -4328,14 +4327,13 @@ views.settings = (() => {
   return { show };
 })();
 
-// ================================================================ Stok Shopee (hanya melihat, layar penuh, semua peran)
+// ================================================================ Stok Shopee (hanya melihat, semua peran)
 views.shopee = (() => {
   const CHECK_BELOW = 3; // stok di bawah ini: pastikan barang masih layak dijual
   const REFRESH_MS = 15000;
   let rows = null; // null = belum pernah berhasil dimuat
   let info = {};
   let timer = null;
-  let back = '';
   let lastHtml = '';
   const active = () => state.view === 'shopee';
   const needCheck = (p) => p.shopee_stock < CHECK_BELOW;
@@ -4381,36 +4379,20 @@ views.shopee = (() => {
     }
   }
 
-  const close = () => { if (active()) go(canView(back) ? back : ROLE_VIEWS[role()][0]); };
-
-  // Layar penuh lewat jendela aplikasi (requestFullscreen macet bila jendela sudah dimaksimalkan)
-  const setFull = (on) => api('window:fullscreen', { on }).catch(() => { /* tetap di dalam jendela */ });
-
   $('#shpSearch').addEventListener('input', render);
   $('#shpFilter').addEventListener('change', render);
   $('#shpSort').addEventListener('change', render);
-  $('#shpClose').addEventListener('click', close);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && active() && !$('#modalRoot').children.length) { e.preventDefault(); close(); }
-  });
 
   return {
     async show() {
-      document.body.classList.add('shopee-full');
       $('#shpSearch').value = '';
       $('#shpFilter').value = 'all';
-      setFull(true);
       clearInterval(timer);
       timer = setInterval(load, REFRESH_MS);
       $('#shpSearch').focus();
       await load();
     },
-    hide() {
-      clearInterval(timer);
-      document.body.classList.remove('shopee-full');
-      setFull(false);
-    },
-    from(view) { if (view && view !== 'shopee') back = view; },
+    hide() { clearInterval(timer); },
   };
 })();
 
