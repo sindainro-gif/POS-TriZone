@@ -115,8 +115,25 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message), `haru
     assert.strictEqual(svc.listTransfers().length, 4); // + 1 mutasi isi rak di tes Saran Restock
   });
 
+  await t('mutasi Display Toko / Gudang Utama → Gudang BS boleh membuat stok asal minus; batal mengembalikan stok', async () => {
+    const s = createServices(await Database.open(null));
+    s.saveUser({ name: 'Bos', role: 'admin', pin: '121212' });
+    s.importRows([{ Barcode: '8990000000017', SKU: 'BS-M', Nama_Barang: 'Barang Minus', Harga_Jual: 1000, Stok_Awal_Toko: 2, Stok_Awal_Gudang: 3, Stok_Awal_Shopee: 1 }]);
+    const stok = () => { const p = s.getProduct('BS-M'); return [p.floor_stock, p.warehouse_stock, p.damaged_stock, p.shopee_stock]; };
+    const d = s.createTransferDoc({ from_zone: 'floor', to_zone: 'damaged', items: [{ sku: 'BS-M', qty: 5 }] });
+    assert.deepStrictEqual(stok(), [-3, 3, 5, 1]);
+    s.createTransferDoc({ from_zone: 'warehouse', to_zone: 'damaged', items: [{ sku: 'BS-M', qty: 4 }] });
+    assert.deepStrictEqual(stok(), [-3, -1, 9, 1]);
+    s.createTransferDoc({ from_zone: 'floor', to_zone: 'damaged', items: [{ sku: 'BS-M', qty: 1 }] }); // sudah minus pun tetap boleh
+    assert.deepStrictEqual(stok(), [-4, -1, 10, 1]);
+    throwsMsg(() => s.createTransferDoc({ from_zone: 'shopee', to_zone: 'damaged', items: [{ sku: 'BS-M', qty: 2 }] }), /tidak cukup/); // arah lain tetap ditolak
+    s.cancelTransferDoc({ id: d.id, reason: 'uji', approver_pin: '121212' });
+    assert.deepStrictEqual(stok(), [1, -1, 5, 1]);
+  });
+
   await t('mutasi melebihi stok asal ditolak & arah tidak valid ditolak', () => {
-    throwsMsg(() => svc.createTransfer({ sku: 'MNM-001', from_zone: 'warehouse', to_zone: 'damaged', qty: 99999 }), /tidak cukup/);
+    throwsMsg(() => svc.createTransfer({ sku: 'MNM-001', from_zone: 'warehouse', to_zone: 'floor', qty: 99999 }), /tidak cukup/);
+    throwsMsg(() => svc.createTransfer({ sku: 'MNM-001', from_zone: 'floor', to_zone: 'warehouse', qty: 99999 }), /tidak cukup/);
     // Gudang BS → Supplier pindah ke menu Retur Barang: tidak bisa lewat Mutasi
     throwsMsg(() => svc.createTransfer({ sku: 'MNM-001', from_zone: 'damaged', to_zone: 'supplier', qty: 1 }), /Arah mutasi tidak valid/);
     throwsMsg(() => svc.createTransfer({ sku: 'MNM-001', from_zone: 'damaged', to_zone: 'floor', qty: 1 }), /Arah mutasi tidak valid/);

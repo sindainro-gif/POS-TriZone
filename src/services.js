@@ -26,10 +26,11 @@ const ZONE_LABEL = {
   shopee_sold: 'Terjual di Shopee',
 };
 
+// allow_short: stok asal boleh kurang (jadi minus). Barang rusaknya nyata ada, jadi tetap harus bisa dicatat ke BS.
 const DIRECTIONS = [
   { from: 'warehouse', to: 'floor', label: 'Gudang Utama → Display Toko (Restock rak)' },
-  { from: 'floor', to: 'damaged', label: 'Display Toko → Gudang BS (Rusak / pecah di rak)' },
-  { from: 'warehouse', to: 'damaged', label: 'Gudang Utama → Gudang BS (Cacat bawaan supplier)' },
+  { from: 'floor', to: 'damaged', label: 'Display Toko → Gudang BS (Rusak / pecah di rak)', allow_short: true },
+  { from: 'warehouse', to: 'damaged', label: 'Gudang Utama → Gudang BS (Cacat bawaan supplier)', allow_short: true },
   // "Retur Pelanggan → Gudang BS" dan "Gudang BS → Dibuang / Dimusnahkan" dihapus (1.23.14); "Gudang BS → Supplier"
   // pindah ke menu Retur Barang (1.23.16). Nama zonanya tetap di ZONE_LABEL supaya dokumen lama tetap terbaca.
   { from: 'floor', to: 'warehouse', label: 'Display Toko → Gudang Utama (Tarik dari rak)' },
@@ -1063,7 +1064,7 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     const why = toStr(reason, 'Alasan', { max: 200 });
     const lines = transferLines(items);
     const now = localNow();
-    const id = db.tx(() => writeTransferDoc(from_zone, to_zone, why, lines, now));
+    const id = db.tx(() => writeTransferDoc(from_zone, to_zone, why, lines, now, { allowShort: !!dir.allow_short }));
     return getTransferDoc({ id });
   }
 
@@ -1176,8 +1177,8 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     return lines;
   }
 
-  // Tulis dokumen mutasi (dipanggil di dalam transaksi). allowShort hanya untuk proses internal
-  // (batal nota → barang rusak ke Gudang BS) yang boleh membuat display toko minus.
+  // Tulis dokumen mutasi (dipanggil di dalam transaksi). allowShort: stok asal boleh menjadi minus
+  // (retur, batal nota → barang rusak ke Gudang BS, dan arah mutasi bertanda allow_short).
   function writeTransferDoc(from_zone, to_zone, why, lines, now, { allowShort = false, prefix = 'MT', supplier_name = '', ref_no = '' } = {}) {
     for (const { p, qty: n } of lines) {
       db.run('INSERT OR IGNORE INTO inventory(sku) VALUES(?)', [p.sku]);

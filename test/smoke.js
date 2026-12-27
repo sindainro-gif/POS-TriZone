@@ -350,6 +350,24 @@ app.on('browser-window-created', (_e, win) => {
       await shot('04b-mutasi-detail');
       await run(`document.querySelector('#modalRoot .btn.primary').click()`);
       await wait(200);
+      // Gudang Utama → Gudang BS melebihi stok: boleh, dengan peringatan jadi minus (di sini hanya dilihat, tidak disimpan)
+      await run(`(() => { const d = document.querySelector('#trDirection'); d.value = 'warehouse>damaged'; d.dispatchEvent(new Event('change')); })()`);
+      await run(`(() => { const i = document.querySelector('#trPicker'); i.focus(); i.value = '8991234567890'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await wait(400);
+      await run(`(() => { const q = document.querySelector('#trQty'); q.value = '9000'; q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+      await wait(200);
+      const bsMinus = await run(`({ row: document.querySelector('#trItems tr[data-i]').innerText })`);
+      await run(`document.querySelector('#trSubmit').click()`);
+      await wait(300);
+      bsMinus.confirm = await run(`document.querySelector('#modalRoot').innerText`);
+      await shot('04b-mutasi-bs-minus');
+      await run(`[...document.querySelectorAll('#modalRoot .modal-foot .btn')].find((b) => !b.classList.contains('primary')).click()`);
+      await wait(200);
+      await run(`(() => { const d = document.querySelector('#trDirection'); d.value = 'warehouse>floor'; d.dispatchEvent(new Event('change')); })()`);
+      bsMinus.other = await run(`document.querySelector('#trItems tr[data-i]').innerText`);
+      await run(`document.querySelector('#trItems [data-act=del]').click()`);
+      console.log('mutasi ke BS jadi minus:', JSON.stringify(bsMinus));
+      if (!/→ jadi -/.test(bsMinus.row) || !/akan menjadi minus untuk 1 barang/.test(bsMinus.confirm) || !/KURANG/.test(bsMinus.other)) throw new Error('peringatan minus Mutasi ke Gudang BS salah');
       // Satuan Coly: tekan C di Jumlah → 2 Coly isi 24 = 48 Biji; satuan kembali ke Biji setelah masuk list
       const whMnm = svc.getProduct('MNM-001').warehouse_stock;
       const flMnm = svc.getProduct('MNM-001').floor_stock;

@@ -1155,17 +1155,21 @@ views.transfers = (() => {
 
   const zoneStock = (p) => { const col = ZONE_COL[dir.value.split('>')[0]]; return col ? p[col] : null; };
 
+  // Barang sama bisa ada di dua baris (Biji & Coly): stok asal dibandingkan dengan totalnya
+  const needOf = (sku) => items.filter((x) => x.product.sku === sku).reduce((s, x) => s + pieces(x), 0);
+  // Mutasi Display Toko / Gudang Utama → Gudang BS boleh membuat stok asal minus (tanda dari server)
+  const mayShort = () => state.meta.directions.some((d) => `${d.from}>${d.to}` === dir.value && d.allow_short);
+
   function render() {
     $('#trItems').innerHTML = items.length ? items.map((i, idx) => {
       const avail = zoneStock(i.product);
-      // Barang sama bisa ada di dua baris (Biji & Coly): stok asal dibandingkan dengan totalnya
-      const need = items.filter((x) => x.product.sku === i.product.sku).reduce((s, x) => s + pieces(x), 0);
+      const need = needOf(i.product.sku);
       const short = avail !== null && avail < need;
       return `<tr data-i="${idx}">
         <td class="r muted">${idx + 1}</td><td class="mono">${esc(i.product.sku)}</td><td>${esc(i.product.name)}</td>
         <td class="r"><input type="number" min="1" value="${i.qty}" data-act="qty" style="width:80px;text-align:right"></td>
         <td>${i.unit === 'Coly' ? `<b>Coly</b> <span class="muted small">(isi ${num(ratioOf(i.product))}) = ${num(pieces(i))} Biji</span>` : 'Biji'}</td>
-        <td class="r ${short ? 'diff-neg' : 'muted'}">${avail === null ? '-' : `${num(avail)}${short ? ' — KURANG' : ''}`}</td>
+        <td class="r ${short ? 'diff-neg' : 'muted'}">${avail === null ? '-' : `${num(avail)}${short ? (mayShort() ? ` → jadi ${num(avail - need)}` : ' — KURANG') : ''}`}</td>
         <td class="c"><button class="icon-btn" data-act="del">✕</button></td></tr>`;
     }).join('')
       : '<tr><td colspan="7" class="empty-row">Belum ada barang. Scan barang, isi Jumlah, lalu Enter.</td></tr>';
@@ -1210,7 +1214,9 @@ views.transfers = (() => {
     if (!items.length) { toast('Tambahkan minimal satu barang ke list.', 'err'); picker.focus(); return; }
     const [from_zone, to_zone] = dir.value.split('>');
     const total = items.reduce((s, i) => s + pieces(i), 0);
-    const ok = await confirmDialog('Simpan Mutasi', `Simpan mutasi <b>${esc(state.meta.zones[from_zone])} → ${esc(state.meta.zones[to_zone])}</b> berisi ${items.length} baris (${num(total)} Biji)? Stok akan langsung berpindah.`, { okLabel: 'Simpan' });
+    const short = !mayShort() ? [] : [...new Map(items.map((i) => [i.product.sku, i.product])).values()].filter((p) => zoneStock(p) < needOf(p.sku));
+    const shortHtml = short.length ? `<div class="alert warn" style="margin-top:10px"><b>Stok ${esc(state.meta.zones[from_zone])} akan menjadi minus untuk ${num(short.length)} barang</b> (tetap bisa disimpan):<br>${short.map((p) => `${esc(p.name)}: stok ${num(zoneStock(p))}, dipindah ${num(needOf(p.sku))}`).join('<br>')}</div>` : '';
+    const ok = await confirmDialog('Simpan Mutasi', `Simpan mutasi <b>${esc(state.meta.zones[from_zone])} → ${esc(state.meta.zones[to_zone])}</b> berisi ${items.length} baris (${num(total)} Biji)? Stok akan langsung berpindah.${shortHtml}`, { okLabel: 'Simpan' });
     if (!ok) return;
     try {
       const d = await api('transfers:create', { from_zone, to_zone, reason: $('#trReason').value, items: items.map((i) => (i.unit === 'Coly'
