@@ -44,6 +44,17 @@ async function t(name, fn) {
     assert.throws(() => store.checkout({ items: [{ sku: 'A-1', qty: 1 }], payment_method: 'QRIS' }), /belum pernah diunduh/);
   });
 
+  await t('Stok Shopee tersimpan di PC Kasir: hanya barang yang punya stok Shopee', async () => {
+    const dirS = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-offline-shp-'));
+    const storeS = createOfflineStore(dirS, { now: () => clock });
+    const list = [{ sku: 'S-0', shopee_stock: 0 }, { sku: 'S-2', shopee_stock: 2 }];
+    const tiruan = { listProducts: () => list, getShift: () => null, getSettings: () => ({}), meta: () => ({}), authCache: () => [], listLabelDesigns: () => [] };
+    assert.deepStrictEqual(storeS.listShopee(), []);
+    await storeS.refresh(tiruan);
+    assert.deepStrictEqual(storeS.listShopee().map((p) => p.sku), ['S-2']);
+    fs.rmSync(dirS, { recursive: true, force: true });
+  });
+
   await t('cache tanpa shift aktif: transaksi darurat ditolak', async () => {
     await store.refresh(svc);
     assert.strictEqual(store.summary().products, 2);

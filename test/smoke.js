@@ -1168,6 +1168,28 @@ app.on('browser-window-created', (_e, win) => {
       await wait(800);
       await run(`document.querySelector('#mbCard').scrollIntoView()`);
       await shot('10b-pengaturan-mother-base');
+      // Stok Shopee: layar penuh, stok di bawah 3 diperingatkan, Esc kembali ke menu sebelumnya
+      const shopeePage = async () => ({ full: win.isFullScreen(), ...(await run(`(() => ({ view: state.view, sidebar: getComputedStyle(document.querySelector('.sidebar')).display,
+        width: document.querySelector('#view-shopee').offsetWidth, inner: window.innerWidth, items: [...document.querySelectorAll('.shp-item')].map((x) => x.dataset.sku + ':' + x.querySelector('.shp-qty').innerText + (x.classList.contains('warn-low') ? '!' : '')),
+        warn: document.querySelector('#shpWarn').classList.contains('hidden') ? '' : document.querySelector('#shpWarn').innerText }))()`)) });
+      const shopeeCheck = async (who, warnRe, shotName) => {
+        const before = await run('state.view');
+        await run(`document.querySelector('[data-view=shopee]').click()`);
+        await wait(1500);
+        const pg = await shopeePage();
+        console.log(`stok Shopee (${who}):`, JSON.stringify(pg));
+        if (pg.view !== 'shopee' || !pg.full || pg.sidebar !== 'none' || pg.width !== pg.inner) throw new Error(`Stok Shopee tidak layar penuh untuk ${who}`);
+        if (pg.items.join() !== 'SHP-T1:1!,SHP-T2:2!,SHP-T3:3' || !/2 barang/.test(pg.warn) || !warnRe.test(pg.warn)) throw new Error(`isi / peringatan Stok Shopee salah untuk ${who}`);
+        if (shotName) await shot(shotName);
+        await run(`(() => { const s = document.querySelector('#shpSearch'); s.value = 'tiga'; s.dispatchEvent(new Event('input')); })()`);
+        if ((await shopeePage()).items.join() !== 'SHP-T3:3') throw new Error('pencarian Stok Shopee salah');
+        for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
+        await wait(1200);
+        const after = await shopeePage();
+        if (after.view !== before || after.full || after.sidebar === 'none') throw new Error(`Esc tidak menutup Stok Shopee: ${JSON.stringify(after)}`);
+      };
+      svc.importRows([1, 2, 3].map((n) => ({ Barcode: `899777000000${n}`, SKU: `SHP-T${n}`, Nama_Barang: `Barang Shopee ${['Satu', 'Dua', 'Tiga'][n - 1]}`, Harga_Jual: 1000, Stok_Awal_Shopee: n })));
+      await shopeeCheck('Admin', /pindahkan ke Gudang BS lewat menu Mutasi/, '10c-stok-shopee');
       const navOf = () => run(`[...document.querySelectorAll('.nav-btn')].filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.view).join(',')`);
       // Peran Manukan = Gudang tanpa menu Retur Barang
       svc.saveUser({ name: 'Mira', role: 'manukan', pin: '444444' });
@@ -1190,12 +1212,13 @@ app.on('browser-window-created', (_e, win) => {
           view: (go('returns'), state.view) };
       })()`);
       console.log('menu Mira (Manukan):', mNav, JSON.stringify(mAcc));
-      if (mNav !== 'orders,transfers,receiving,opname,products,barcode' || !mAcc.returns || !mAcc.returnsMake || !mAcc.transfers || !mAcc.receptions || !mAcc.opname
+      if (mNav !== 'orders,transfers,receiving,opname,products,shopee,barcode' || !mAcc.returns || !mAcc.returnsMake || !mAcc.transfers || !mAcc.receptions || !mAcc.opname
         || !mAcc.imp || !mAcc.cancel || !mAcc.drawer || !mAcc.order || !mAcc.settings || !mAcc.label || !mAcc.receiptPrinter || mAcc.view === 'returns') {
         throw new Error('peran Manukan seharusnya sama dengan Gudang tanpa Retur Barang');
       }
       await shot('11-login-mira-manukan');
-      for (const [name, pin, want] of [['Rina', '222222', 'checkout,orders,products,barcode,shift'], ['Budi', '333333', 'orders,transfers,returns,receiving,opname,products,barcode']]) {
+      await shopeeCheck('Manukan', /pindahkan ke Gudang BS lewat menu Mutasi/);
+      for (const [name, pin, want] of [['Rina', '222222', 'checkout,orders,products,shopee,barcode,shift'], ['Budi', '333333', 'orders,transfers,returns,receiving,opname,products,shopee,barcode']]) {
         await run(`document.querySelector('#logoutBtn').click()`);
         await wait(1500);
         await run(`document.querySelector('#lgPin').value='999999'; document.querySelector('#lgName').value=${JSON.stringify(name)}; document.querySelector('#lgBtn').click();`);
@@ -1206,6 +1229,7 @@ app.on('browser-window-created', (_e, win) => {
         const nav = await navOf();
         console.log(`menu ${name}:`, nav);
         if (nav !== want) throw new Error(`menu ${name} seharusnya ${want}`);
+        await shopeeCheck(name, name === 'Rina' ? /minta bagian Gudang/ : /pindahkan ke Gudang BS lewat menu Mutasi/);
         const denied = await run(`window.posBridge.call('settings:save', { store_name: 'X' })`);
         if (denied.ok || !/Akses ditolak/.test(denied.error)) throw new Error('pengaturan tidak terlindungi');
         // Lokasi file laporan hanya untuk Admin; membuka folder sembarang sudah tidak bisa

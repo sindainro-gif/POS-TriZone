@@ -23,6 +23,7 @@
       <button class="nav-btn" data-view="receiving"><span class="nav-ico">⇩</span><span>Penerimaan Barang</span></button>
       <button class="nav-btn" data-view="opname"><span class="nav-ico">✓</span><span>Stok Opname</span></button>
       <button class="nav-btn" data-view="products"><span class="nav-ico">≡</span><span>Daftar Barang</span></button>
+      <button class="nav-btn" data-view="shopee"><span class="nav-ico">▣</span><span>Stok Shopee</span></button>
       <button class="nav-btn" data-view="barcode"><span class="nav-ico">▥</span><span>Cetak Barcode</span></button>
       <button class="nav-btn" data-view="shift"><span class="nav-ico">◷</span><span>Laporan Shift &amp; Tutup Kasir</span></button>
     </nav>
@@ -403,6 +404,28 @@
         </table></div>
         <div id="pdCount" class="muted small"></div>
       </div>
+    </section>
+
+    <!-- ======================= STOK SHOPEE (layar penuh, semua peran) ======================= -->
+    <section class="view" id="view-shopee">
+      <header class="shp-head">
+        <h1>Stok Shopee</h1>
+        <input id="shpSearch" placeholder="Cari nama, SKU, barcode, merk…" aria-label="Cari barang Shopee">
+        <select id="shpFilter" aria-label="Tampilkan">
+          <option value="all">Semua stok Shopee</option>
+          <option value="check">Perlu dicek (stok di bawah 3)</option>
+        </select>
+        <select id="shpSort" aria-label="Urutkan">
+          <option value="stock">Stok paling sedikit dulu</option>
+          <option value="stockDesc">Stok paling banyak dulu</option>
+          <option value="name">Nama A–Z</option>
+        </select>
+        <button class="btn" id="shpClose">Tutup <kbd>Esc</kbd></button>
+      </header>
+      <div id="shpOffline" class="alert note hidden"></div>
+      <div id="shpWarn" class="alert danger hidden"></div>
+      <div id="shpGrid" class="shp-grid"></div>
+      <footer id="shpCount" class="shp-foot"></footer>
     </section>
 
     <!-- ======================= CETAK BARCODE ======================= -->

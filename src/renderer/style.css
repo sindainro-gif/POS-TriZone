@@ -452,6 +452,27 @@ tr.due-today td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
 .out-tag { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11px; font-weight: 800; letter-spacing: .3px; vertical-align: 1px; }
 .nav-badge { margin-left: auto; margin-right: 6px; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11.5px; font-weight: 800; text-align: center; line-height: 18px; }
 
+/* ---------------- Stok Shopee: memakai seluruh layar, menu samping disembunyikan ---------------- */
+body.shopee-full .sidebar, body.shopee-full .sb-resizer { display: none; }
+#view-shopee.active { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 8px; overflow: hidden; }
+.shp-head { display: flex; align-items: center; gap: 10px; }
+.shp-head h1 { margin: 0 6px 0 0; font-size: 24px; white-space: nowrap; }
+.shp-head input { flex: 1; min-width: 160px; font-size: 16px; }
+.shp-head select { width: auto; }
+.shp-head .btn { white-space: nowrap; }
+#shpWarn { font-size: 16px; }
+.shp-grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; align-content: start; }
+.shp-item { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+.shp-item > div:first-child { flex: 1; min-width: 0; }
+.shp-name { font-size: 16px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.shp-code { margin-top: 2px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.shp-qty { font-size: 34px; font-weight: 800; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
+.shp-item.warn-low { background: var(--red-bg); border-color: var(--red); }
+.shp-item.warn-low .shp-qty { color: var(--t-red); }
+.shp-check { margin-top: 5px; font-size: 13px; font-weight: 600; color: var(--t-red); }
+.shp-empty { grid-column: 1 / -1; padding: 60px 20px; text-align: center; font-size: 17px; color: var(--muted); }
+.shp-foot { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; color: var(--muted); }
+
 /* ---------------- Tema terang (dipilih di sidebar, disimpan per komputer) ---------------- */
 :root[data-theme="light"] {
   color-scheme: light;

@@ -229,6 +229,8 @@ Setiap orang login dengan **nama + PIN 6 digit**. Menu yang tidak diizinkan dise
 | **Gudang** | Mutasi, Penerimaan Barang, Stok Opname **hanya lewat Excel** (Unduh Template → isi Fisik → Import), Daftar Barang (hanya lihat + **Import**; tambah / ubah / hapus barang & Unduh Template hanya Admin), Cetak Barcode, Pesanan Pelanggan (hanya lihat) |
 | **Kasir** | Kasir / Pembayaran, Pesanan Pelanggan, Laporan Shift & Tutup Kasir, Daftar Barang (hanya lihat) |
 
+Semua peran bisa membuka **Stok Shopee**: halaman layar penuh untuk melihat stok Gudang Shopee. Barang dengan stok di bawah 3 ditandai merah supaya dicek apakah masih layak dijual; kalau tidak, pindahkan ke Gudang BS. Tutup dengan **Esc**.
+
 - **Akun pertama:** saat database belum punya akun, layar login menjadi **Buat Akun Admin**. Tidak ada PIN bawaan.
 - Admin menambah, mengubah, atau menonaktifkan akun di **Pengaturan → Pengguna & Hak Akses**. Minimal harus selalu ada satu Admin aktif.
 - Lupa PIN: Admin mengisi PIN baru untuk akun itu. Jika semua Admin lupa PIN, pulihkan dari file cadangan yang akunnya masih diketahui.

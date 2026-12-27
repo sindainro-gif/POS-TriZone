@@ -198,6 +198,7 @@ function createOfflineStore(dir, { now = localNow } = {}) {
   return {
     refresh, setShift, getProduct, findByCode, searchProducts, checkout, sync, summary, pending,
     hasCache: () => !!cache,
+    listShopee: () => products().filter((p) => p.shopee_stock > 0),
     hasUsers: () => !!(cache && Array.isArray(cache.users) && cache.users.length),
     verifyLogin: (a) => {
       if (!(cache && Array.isArray(cache.users) && cache.users.length)) fail('Login darurat belum siap: data akun belum pernah diunduh dari PC Server.');

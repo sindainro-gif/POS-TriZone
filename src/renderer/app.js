@@ -255,10 +255,10 @@ const state = {
 
 // Menu yang boleh dibuka per peran (Admin: semua)
 const ROLE_VIEWS = {
-  admin: ['checkout', 'orders', 'transfers', 'returns', 'receiving', 'opname', 'products', 'barcode', 'shift', 'settings'],
-  gudang: ['transfers', 'returns', 'receiving', 'opname', 'products', 'barcode', 'orders'], // Pesanan: Gudang hanya melihat
-  manukan: ['transfers', 'receiving', 'opname', 'products', 'barcode', 'orders'], // = Gudang tanpa Retur Barang
-  kasir: ['checkout', 'orders', 'shift', 'products', 'barcode'], // Cetak Barcode: Kasir hanya mencetak
+  admin: ['checkout', 'orders', 'transfers', 'returns', 'receiving', 'opname', 'products', 'shopee', 'barcode', 'shift', 'settings'],
+  gudang: ['transfers', 'returns', 'receiving', 'opname', 'products', 'shopee', 'barcode', 'orders'], // Pesanan: Gudang hanya melihat
+  manukan: ['transfers', 'receiving', 'opname', 'products', 'shopee', 'barcode', 'orders'], // = Gudang tanpa Retur Barang
+  kasir: ['checkout', 'orders', 'shift', 'products', 'shopee', 'barcode'], // Cetak Barcode: Kasir hanya mencetak
 };
 const ROLE_LABEL = { admin: 'Admin', gudang: 'Gudang', manukan: 'Manukan', kasir: 'Kasir' };
 const role = () => (state.user ? state.user.role : '');
@@ -275,7 +275,10 @@ const views = {};
 
 function go(view) {
   if (!views[view] || !canView(view)) return;
+  const prev = state.view;
   state.view = view;
+  if (prev === 'shopee' && view !== 'shopee') views.shopee.hide();
+  if (view === 'shopee') views.shopee.from(prev); // Tutup / Esc kembali ke menu sebelumnya
   $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   views[view].show();
@@ -4323,6 +4326,92 @@ views.settings = (() => {
   });
 
   return { show };
+})();
+
+// ================================================================ Stok Shopee (hanya melihat, layar penuh, semua peran)
+views.shopee = (() => {
+  const CHECK_BELOW = 3; // stok di bawah ini: pastikan barang masih layak dijual
+  const REFRESH_MS = 15000;
+  let rows = null; // null = belum pernah berhasil dimuat
+  let info = {};
+  let timer = null;
+  let back = '';
+  let lastHtml = '';
+  const active = () => state.view === 'shopee';
+  const needCheck = (p) => p.shopee_stock < CHECK_BELOW;
+
+  function render() {
+    if (!rows) return;
+    const words = $('#shpSearch').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const sort = $('#shpSort').value;
+    const byName = (a, b) => a.name.localeCompare(b.name, 'id');
+    const list = rows.filter((p) => {
+      if ($('#shpFilter').value === 'check' && !needCheck(p)) return false;
+      const text = [p.name, p.sku, p.barcode, p.brand, p.category].join(' ').toLowerCase();
+      return words.every((w) => text.includes(w));
+    }).sort((a, b) => (sort === 'name' ? 0 : (a.shopee_stock - b.shopee_stock) * (sort === 'stock' ? 1 : -1)) || byName(a, b));
+
+    const html = list.map((p) => `<div class="shp-item ${needCheck(p) ? 'warn-low' : ''}" data-sku="${esc(p.sku)}">
+        <div><div class="shp-name">${esc(p.name)}</div><div class="shp-code">${esc([p.sku, p.barcode, p.brand].filter((x) => x && x !== '-').join(' · '))}</div>
+          ${needCheck(p) ? '<div class="shp-check">Cek: masih layak dijual?</div>' : ''}</div>
+        <div class="shp-qty">${num(p.shopee_stock)}</div></div>`).join('')
+      || `<div class="shp-empty">${rows.length ? 'Tidak ada barang yang cocok.' : 'Belum ada stok di Gudang Shopee.'}</div>`;
+    if (html !== lastHtml) { $('#shpGrid').innerHTML = html; lastHtml = html; }
+
+    const check = rows.filter(needCheck).length;
+    $('#shpWarn').classList.toggle('hidden', !check);
+    $('#shpWarn').innerHTML = `<b>${num(check)} barang stoknya di bawah ${CHECK_BELOW}.</b> Pastikan barang masih layak dijual. Kalau tidak, ${canView('transfers') ? 'pindahkan ke Gudang BS lewat menu Mutasi &amp; Pindah Stok' : 'minta bagian Gudang memindahkannya ke Gudang BS'}.`;
+    $('#shpOffline').classList.toggle('hidden', !info.offline_at);
+    $('#shpOffline').textContent = info.offline_at ? `PC Server tidak terhubung. Ini stok terakhir yang tersimpan: ${fmtTime(info.offline_at)}.` : '';
+    $('#shpCount').innerHTML = `<span>${num(list.length)} barang · total ${num(list.reduce((s, p) => s + p.shopee_stock, 0))} Biji</span><span>Diperbarui otomatis</span>`;
+  }
+
+  async function load() {
+    try {
+      const r = await api('stock:shopee');
+      rows = r.rows;
+      info = r;
+      render();
+    } catch (e) {
+      if (!active()) return;
+      // Data lama tidak dibiarkan tampak seperti data terbaru
+      $('#shpOffline').classList.remove('hidden');
+      $('#shpOffline').textContent = `Stok belum bisa diperbarui: ${e.message}`;
+      if (!rows) { lastHtml = ''; $('#shpGrid').innerHTML = '<div class="shp-empty">Stok Shopee belum bisa dimuat.</div>'; }
+    }
+  }
+
+  const close = () => { if (active()) go(canView(back) ? back : ROLE_VIEWS[role()][0]); };
+
+  // Layar penuh lewat jendela aplikasi (requestFullscreen macet bila jendela sudah dimaksimalkan)
+  const setFull = (on) => api('window:fullscreen', { on }).catch(() => { /* tetap di dalam jendela */ });
+
+  $('#shpSearch').addEventListener('input', render);
+  $('#shpFilter').addEventListener('change', render);
+  $('#shpSort').addEventListener('change', render);
+  $('#shpClose').addEventListener('click', close);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && active() && !$('#modalRoot').children.length) { e.preventDefault(); close(); }
+  });
+
+  return {
+    async show() {
+      document.body.classList.add('shopee-full');
+      $('#shpSearch').value = '';
+      $('#shpFilter').value = 'all';
+      setFull(true);
+      clearInterval(timer);
+      timer = setInterval(load, REFRESH_MS);
+      $('#shpSearch').focus();
+      await load();
+    },
+    hide() {
+      clearInterval(timer);
+      document.body.classList.remove('shopee-full');
+      setFull(false);
+    },
+    from(view) { if (view && view !== 'shopee') back = view; },
+  };
 })();
 
 // ================================================================ Start
