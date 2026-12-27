@@ -9,6 +9,7 @@ const { createServices } = require('../src/services');
 const { startServer, createRemoteClient, newPairKey } = require('../src/remote');
 const { createOfflineStore, QUEUE_FILE } = require('../src/offline');
 const { buildReceiptLines } = require('../src/receipt');
+const { labelPages } = require('../src/labels');
 
 let passed = 0;
 async function t(name, fn) {
@@ -59,6 +60,25 @@ async function t(name, fn) {
     assert.deepStrictEqual(store.searchProducts({ q: 'barang' }).map((p) => p.sku), ['A-1', 'B-2']);
     assert.strictEqual(store.getShift().cashier_name, 'Rina');
     assert.strictEqual(store.summary().ready, true);
+  });
+
+  await t('cetak label darurat: desain label & data barang dari cache, tanpa PC gudang', () => {
+    const designs = store.listLabelDesigns();
+    assert.ok(designs.length >= 1);
+    const def = designs.find((d) => d.is_default) || designs[0];
+    assert.strictEqual(store.getLabelDesign(def.id).name, def.name);
+    assert.throws(() => store.getLabelDesign(99999), /tidak ada di data darurat/);
+    const page = labelPages(store.getLabelDesign(def.id).config, [{ product: store.getProduct('A-1'), copies: 3 }]);
+    assert.strictEqual(page.labelCount, 3);
+    assert.match(page.html, /4006381333931|Barang A/);
+  });
+
+  await t('cache label: PC Server versi lama (tanpa desain label) tidak menggagalkan unduh data darurat', async () => {
+    const lama = createOfflineStore(fs.mkdtempSync(path.join(os.tmpdir(), 'pos-offline-lama-')), { now: () => clock });
+    const svcLama = { ...gudang, listLabelDesigns: () => { const e = new Error('Perintah tidak dikenal: listLabelDesigns'); e.userFacing = true; throw e; } };
+    await lama.refresh(svcLama);
+    assert.strictEqual(lama.summary().products, 2);
+    assert.throws(() => lama.listLabelDesigns(), /belum pernah diunduh/);
   });
 
   let first;

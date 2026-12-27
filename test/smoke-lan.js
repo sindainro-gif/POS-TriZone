@@ -209,6 +209,25 @@ app.on('browser-window-created', (_e, win) => {
       const queued = await run(`api('app:status').then((s) => s.emergency.pending)`);
       if (queued !== 1) throw new Error(`antrian darurat seharusnya 1, tercatat ${queued}`);
 
+      // Cetak barcode saat MODE DARURAT (akun Kasir): desain label & barang dari data di PC kasir
+      const labelsBefore = fs.readdirSync(out).filter((f) => /^Label_.*\.pdf$/.test(f)).length;
+      await run(`document.querySelector('[data-view=barcode]').click()`);
+      await wait(1500);
+      const lbOff = await run(`(async () => {
+        const designs = await window.posBridge.call('labels:designs');
+        if (!designs.ok) return { error: designs.error };
+        const d = designs.data.find((x) => x.is_default) || designs.data[0];
+        const pr = await window.posBridge.call('labels:print', { design_id: d.id, items: [{ sku: 'BRS-001', copies: 2 }] });
+        return { designs: designs.data.length, view: state.view, reception: document.querySelector('#lbReception').innerText, print: pr.ok ? pr.data : pr.error };
+      })()`);
+      console.log('cetak label saat MODE DARURAT:', JSON.stringify(lbOff));
+      const labelsAfter = fs.readdirSync(out).filter((f) => /^Label_.*\.pdf$/.test(f)).length;
+      if (!lbOff.designs || lbOff.view !== 'barcode' || !lbOff.print || lbOff.print.labels !== 2 || labelsAfter !== labelsBefore + 1) {
+        throw new Error('cetak barcode tidak berjalan saat MODE DARURAT');
+      }
+      await shot('lan-05b-cetak-label-darurat');
+      await run(`document.querySelector('[data-view=checkout]').click()`);
+
       // PC gudang menyala lagi → antrian terkirim otomatis
       gudang = startGudang();
       let st;

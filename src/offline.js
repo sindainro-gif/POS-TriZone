@@ -61,11 +61,16 @@ function createOfflineStore(dir, { now = localNow } = {}) {
 
   // ---------------------------------------------------------------- Cache dari PC gudang
   async function refresh(svc) {
-    const [list, shift, settings, meta, users] = await Promise.all([
-      svc.listProducts({ limit: 20000 }), svc.getShift(), svc.getSettings(), svc.meta(), svc.authCache(),
+    // Desain label: cetak barcode tetap jalan saat MODE DARURAT. Gagal ambil (mis. PC Server versi lama) → pakai yang lama.
+    const labels = (async () => svc.listLabelDesigns())().catch((err) => {
+      if (err && err.network) throw err;
+      return (cache && cache.labels) || [];
+    });
+    const [list, shift, settings, meta, users, designs] = await Promise.all([
+      svc.listProducts({ limit: 20000 }), svc.getShift(), svc.getSettings(), svc.meta(), svc.authCache(), labels,
     ]);
     // users: hash PIN (bukan PIN asli) agar kasir tetap bisa login saat MODE DARURAT
-    cache = { updated_at: now(), updated_ms: Date.now(), products: list, shift: shift || null, settings, meta, users };
+    cache = { updated_at: now(), updated_ms: Date.now(), products: list, shift: shift || null, settings, meta, users, labels: designs };
     writeJson(cacheFile, cache);
     return cache;
   }
@@ -199,6 +204,16 @@ function createOfflineStore(dir, { now = localNow } = {}) {
       const u = matchLogin(cache && cache.users, a);
       if (!u) fail('Nama atau PIN salah.');
       return u;
+    },
+    listLabelDesigns: () => {
+      const list = (cache && cache.labels) || [];
+      if (!list.length) fail('Cetak label darurat belum siap: desain label belum pernah diunduh dari PC Server.');
+      return list;
+    },
+    getLabelDesign: (id) => {
+      const d = ((cache && cache.labels) || []).find((x) => x.id === Number(id));
+      if (!d) fail('Desain label tidak ada di data darurat. Hubungkan ke PC Server sekali untuk memperbarui.');
+      return d;
     },
     getShift: () => (cache ? cache.shift : null),
     getSettings: () => (cache ? cache.settings : null),

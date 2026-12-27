@@ -298,7 +298,8 @@ const SAMPLE_PRODUCT = { sku: 'MNM-001', barcode: '8991234567890', name: 'Air Mi
 async function resolveLabelItems(items) {
   const out = [];
   for (const it of items || []) {
-    const product = await svc.getProduct(it.sku || (it.product && it.product.sku));
+    const sku = it.sku || (it.product && it.product.sku);
+    const product = await viaGudang(() => svc.getProduct(sku), () => offline.getProduct(sku)); // MODE DARURAT: data barang di PC ini
     if (!product) throw userError(`Barang ${it.sku} tidak ditemukan.`);
     const copies = Number(it.copies);
     if (!Number.isInteger(copies) || copies < 0 || copies > 5000) throw userError(`Jumlah label "${product.name}" harus angka bulat 0–5000.`);
@@ -308,7 +309,7 @@ async function resolveLabelItems(items) {
 }
 
 async function printLabels({ design_id, items, config }) {
-  const design = config || (await svc.getLabelDesign(design_id)).config;
+  const design = config || (await viaGudang(() => svc.getLabelDesign(design_id), () => offline.getLabelDesign(design_id))).config;
   const page = labelPages(design, await resolveLabelItems(items));
   await printPage(page, { deviceName: device.label_printer_name, pdfName: `Label_${localNow().replace(/\D/g, '')}`, what: 'Label' });
   return { labels: page.labelCount, rows: page.pageCount };
@@ -1260,10 +1261,11 @@ const handlers = {
     return { lines: buildReceiptLines({ ...SAMPLE_RECEIPT, created_at: localNow() }, s), ...receiptFragment(rows, s.paper_width, { offsetMm: s.receipt_offset, fontScale: s.receipt_font_scale }) };
   },
 
-  'labels:designs': () => svc.listLabelDesigns(),
-  'labels:saveDesign': (a) => svc.saveLabelDesign(a),
-  'labels:deleteDesign': (a) => svc.deleteLabelDesign(a),
-  'labels:setDefault': (a) => svc.setDefaultLabelDesign(a),
+  'labels:designs': () => viaGudang(() => svc.listLabelDesigns(), () => offline.listLabelDesigns()),
+  // PC Kasir: data darurat ikut diperbarui agar desain terbaru tetap bisa dicetak saat MODE DARURAT
+  'labels:saveDesign': async (a) => { const r = await svc.saveLabelDesign(a); if (isClient()) maintainOffline({ forceRefresh: true }); return r; },
+  'labels:deleteDesign': async (a) => { const r = await svc.deleteLabelDesign(a); if (isClient()) maintainOffline({ forceRefresh: true }); return r; },
+  'labels:setDefault': async (a) => { const r = await svc.setDefaultLabelDesign(a); if (isClient()) maintainOffline({ forceRefresh: true }); return r; },
   'labels:fromReception': (a) => svc.labelItemsFromReception(a),
   'labels:preview': async ({ config, items, single }) => {
     const products = (await resolveLabelItems((items || []).map((i) => ({ ...i, copies: 1 })))).map((i) => i.product);

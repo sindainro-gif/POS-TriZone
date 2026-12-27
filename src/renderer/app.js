@@ -2982,8 +2982,11 @@ views.barcode = (() => {
   async function show() {
     setSetupOpen(false); // bagian desain & designer tersembunyi setiap layar dibuka
     $('#lbSetupToggle').classList.toggle('hidden', !canEditLabels()); // Kasir: cetak saja, desain label tidak bisa diubah
-    const recs = await api('labels:receptions', { limit: 50 });
-    $('#lbReception').innerHTML = recs.length
+    // MODE DARURAT (PC Server tidak terjangkau): daftar penerimaan tidak ada, cetak dari scan / cari barang tetap jalan
+    const recs = await api('labels:receptions', { limit: 50 }).catch(() => null);
+    $('#lbReception').innerHTML = !recs
+      ? '<option value="">Dokumen penerimaan tidak tersedia (PC Server tidak terhubung)</option>'
+      : recs.length
       ? recs.map((r) => `<option value="${r.id}">${esc(r.reference_no)} · ${fmtTime(r.received_at)}</option>`).join('')
       : '<option value="">Belum ada dokumen penerimaan</option>';
     await loadPrinters();
