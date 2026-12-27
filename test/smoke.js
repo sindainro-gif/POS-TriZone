@@ -1181,8 +1181,10 @@ app.on('browser-window-created', (_e, win) => {
         if (pg.view !== 'shopee' || pg.sidebar === 'none' || win.isFullScreen()) throw new Error(`Stok Shopee tidak terbuka sebagai halaman biasa untuk ${who}`);
         if (pg.items.join() !== 'SHP-T1:1!,SHP-T2:2!,SHP-T3:3' || !/2 barang/.test(pg.warn) || !warnRe.test(pg.warn)) throw new Error(`isi / peringatan Stok Shopee salah untuk ${who}`);
         if (shotName) await shot(shotName);
-        await run(`(() => { const s = document.querySelector('#shpSearch'); s.value = 'tiga'; s.dispatchEvent(new Event('input')); })()`);
-        if ((await shopeePage()).items.join() !== 'SHP-T3:3') throw new Error('pencarian Stok Shopee salah');
+        for (const q of ['tiga', 'shopeetiga', 'shopee-tiga', 'shpt3', 'tiga barang']) { // - dan spasi diabaikan; kata boleh acak
+          await run(`(() => { const s = document.querySelector('#shpSearch'); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event('input')); })()`);
+          if ((await shopeePage()).items.join() !== 'SHP-T3:3') throw new Error(`pencarian Stok Shopee salah: ${q}`);
+        }
         await run(`go(${JSON.stringify(before)})`);
         await wait(500);
       };

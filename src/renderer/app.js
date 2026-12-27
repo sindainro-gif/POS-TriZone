@@ -4340,11 +4340,16 @@ views.shopee = (() => {
 
   function render() {
     if (!rows) return;
-    const words = $('#shpSearch').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const q = $('#shpSearch').value.toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    // Tanda - dan spasi diabaikan ("bk17" / "bk 17" = BK-17CH); bila tidak ada, kata boleh acak urutannya
+    const compact = (s) => String(s || '').toLowerCase().replace(/[\s-]+/g, '');
+    const whole = rows.filter((p) => [p.name, p.sku, p.barcode, p.brand, p.category].some((x) => compact(x).includes(compact(q))));
     const sort = $('#shpSort').value;
     const byName = (a, b) => a.name.localeCompare(b.name, 'id');
-    const list = rows.filter((p) => {
+    const list = (whole.length ? whole : rows).filter((p) => {
       if ($('#shpFilter').value === 'check' && !needCheck(p)) return false;
+      if (whole.length) return true;
       const text = [p.name, p.sku, p.barcode, p.brand, p.category].join(' ').toLowerCase();
       return words.every((w) => text.includes(w));
     }).sort((a, b) => (sort === 'name' ? 0 : (a.shopee_stock - b.shopee_stock) * (sort === 'stock' ? 1 : -1)) || byName(a, b));

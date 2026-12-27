@@ -5,6 +5,11 @@
 const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const words = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 const isNumber = (t) => /^\d+$/.test(t);
+// Tanda - dan spasi diabaikan: "bk17", "bk 17", dan "BK-17" dianggap sama
+const compact = (s) => norm(s).replace(/[\s-]+/g, '');
+// Untuk SQL LIKE: kolom tanpa - dan spasi, dibandingkan dengan compactLike(kueri)
+const compactSql = (col) => `REPLACE(REPLACE(${col}, '-', ''), ' ', '')`;
+const compactLike = (q) => `%${String(q ?? '').replace(/[\s-]+/g, '')}%`;
 
 // Jarak Damerau-Levenshtein (salah ketik, huruf hilang/lebih, dua huruf tertukar)
 function editDistance(a, b) {
@@ -20,8 +25,8 @@ function editDistance(a, b) {
   return d[a.length][b.length];
 }
 
-// Toleransi salah ketik: kata pendek & angka (barcode, ukuran) harus tepat
-const maxTypos = (t) => (isNumber(t) || t.length < 4 ? 0 : t.length < 7 ? 1 : 2);
+// Toleransi salah ketik: kata pendek & yang memuat angka (barcode, ukuran, kode seperti BK140) harus tepat
+const maxTypos = (t) => (/\d/.test(t) || t.length < 4 ? 0 : t.length < 7 ? 1 : 2);
 
 // Nilai kecocokan satu kata kueri terhadap satu kata barang (0 = tidak cocok)
 function wordScore(t, w) {
@@ -32,6 +37,14 @@ function wordScore(t, w) {
   if (!max || w.length < 3) return 0;
   const d = Math.min(editDistance(t, w), editDistance(t, w.slice(0, t.length)));
   return d <= max ? 3 - d : 0;
+}
+
+// Kata kueri yang ditulis sambung ("bk17") terhadap beberapa kata nama yang berurutan ("bk", "17ch")
+function joinedAt(t, name) {
+  for (let i = 0; i < name.length - 1; i++) {
+    if (t.length > name[i].length && t.startsWith(name[i]) && name.slice(i).join('').startsWith(t)) return i;
+  }
+  return -1;
 }
 
 function codeScore(t, code) {
@@ -45,21 +58,29 @@ function scoreProduct(p, q, tokens) {
   const name = words(p.name);
   const extra = [...words(p.brand), ...words(p.category)];
   const codes = [norm(p.sku).trim(), norm(p.barcode).trim()];
+  const plainCodes = codes.map(compact);
   let score = 0;
   const positions = [];
   for (const t of tokens) {
     let best = 0;
     let pos = -1;
     name.forEach((w, i) => { const s = wordScore(t, w); if (s > best) { best = s; pos = i; } });
+    if (best < 8 && !isNumber(t)) {
+      const i = joinedAt(t, name);
+      if (i >= 0) { best = 8; pos = i; }
+    }
     for (const w of extra) best = Math.max(best, wordScore(t, w) * 0.7);
-    for (const c of codes) best = Math.max(best, codeScore(t, c));
+    for (const c of [...codes, ...plainCodes]) best = Math.max(best, codeScore(t, c));
     if (!best) return 0; // setiap kata kueri harus cocok dengan sesuatu
     score += best;
     positions.push(pos);
   }
   if (codes.includes(q)) score += 1000; // hasil scan / ketik kode persis
+  else if (plainCodes.includes(compact(q))) score += 600; // kode persis tanpa memperhatikan - dan spasi
   else if (codes.some((c) => c && c.startsWith(q))) score += 500;
   if (norm(p.name).startsWith(q)) score += 200;
+  // Kueri utuh ada di nama ("bk 17" → BK-17CH): di atas barang yang hanya memuat "bk" dan "17" terpisah
+  if (tokens.length > 1 && joinedAt(tokens.join(''), name) >= 0) score += 50;
   if (positions.every((x, i) => x >= 0 && (i === 0 || x > positions[i - 1]))) score += 2; // urutan kata sama dengan nama
   return score;
 }
@@ -77,4 +98,4 @@ function rankProducts(products, q, limit = 8) {
     .map((x) => x.p);
 }
 
-module.exports = { rankProducts, editDistance, words };
+module.exports = { compactSql, compactLike, rankProducts, editDistance, words };

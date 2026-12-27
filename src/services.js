@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const { normalizeDesign, DEFAULT_DESIGN } = require('./labels');
 const { ROLES, hashPin, checkPin, matchLogin } = require('./auth');
-const { rankProducts } = require('./search');
+const { rankProducts, compactSql, compactLike } = require('./search');
 
 const PAYMENT_METHODS = ['Tunai', 'QRIS', 'Transfer'];
 // Nama metode dari versi lama yang masih bisa datang dari antrean mode darurat PC kasir
@@ -192,8 +192,8 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     const params = [];
     q = String(q || '').trim();
     if (q) {
-      const like = `%${q}%`;
-      where.push('(p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.brand LIKE ? OR p.category LIKE ?)');
+      const like = compactLike(q); // "bk17" / "bk 17" menemukan "BK-17CH"
+      where.push(`(${['p.name', 'p.sku', 'p.barcode', 'p.brand', 'p.category'].map((c) => `${compactSql(c)} LIKE ?`).join(' OR ')})`);
       params.push(like, like, like, like, like);
     }
     if (filter === 'low') where.push('COALESCE(i.floor_stock,0) <= COALESCE(i.min_floor_alert,5)');
@@ -1222,9 +1222,9 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
       `SELECT d.* FROM stock_transfer_docs d
        WHERE d.to_zone ${returns ? '=' : '<>'} 'supplier'${kirimSql}
          AND (? = '%%' OR d.doc_no LIKE ? OR d.reason LIKE ? OR COALESCE(d.supplier_name, '') LIKE ? OR COALESCE(d.ref_no, '') LIKE ? OR EXISTS (
-         SELECT 1 FROM stock_transfers t LEFT JOIN products p ON p.sku = t.sku WHERE t.doc_id = d.id AND (p.name LIKE ? OR t.sku LIKE ?)))
+         SELECT 1 FROM stock_transfers t LEFT JOIN products p ON p.sku = t.sku WHERE t.doc_id = d.id AND (${compactSql('p.name')} LIKE ? OR ${compactSql('t.sku')} LIKE ?)))
        ORDER BY d.id DESC LIMIT ?`,
-      [like, like, like, like, like, like, like, Math.min(Number(limit) || 200, 2000)],
+      [like, like, like, like, like, compactLike(q), compactLike(q), Math.min(Number(limit) || 200, 2000)],
     ).map((d) => ({ ...d, short_count: shortOf(d).length }));
   }
 
@@ -1359,9 +1359,9 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     const like = `%${String(q || '').trim()}%`;
     return db.all(
       `SELECT t.*, p.name, p.barcode FROM stock_transfers t LEFT JOIN products p ON p.sku = t.sku
-       WHERE (? = '%%' OR p.name LIKE ? OR t.sku LIKE ? OR t.reason LIKE ?)
+       WHERE (? = '%%' OR ${compactSql('p.name')} LIKE ? OR ${compactSql('t.sku')} LIKE ? OR t.reason LIKE ?)
        ORDER BY t.id DESC LIMIT ?`,
-      [like, like, like, like, Math.min(Number(limit) || 200, 2000)],
+      [like, compactLike(q), compactLike(q), like, Math.min(Number(limit) || 200, 2000)],
     );
   }
 
@@ -1419,9 +1419,9 @@ function createServices(db, { encrypt = (s) => s, decrypt = (s) => s } = {}) {
     return db.all(
       `SELECT d.* FROM stock_opname_docs d
        WHERE (? = '%%' OR d.doc_no LIKE ? OR d.notes LIKE ? OR EXISTS (
-         SELECT 1 FROM stock_opname_items t LEFT JOIN products p ON p.sku = t.sku WHERE t.doc_id = d.id AND (p.name LIKE ? OR t.sku LIKE ?)))
+         SELECT 1 FROM stock_opname_items t LEFT JOIN products p ON p.sku = t.sku WHERE t.doc_id = d.id AND (${compactSql('p.name')} LIKE ? OR ${compactSql('t.sku')} LIKE ?)))
        ORDER BY d.id DESC LIMIT ?`,
-      [like, like, like, like, like, Math.min(Number(limit) || 200, 2000)],
+      [like, like, like, compactLike(q), compactLike(q), Math.min(Number(limit) || 200, 2000)],
     );
   }
 

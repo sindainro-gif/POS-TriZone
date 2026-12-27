@@ -70,6 +70,24 @@ const ROWS = [
     assert.deepStrictEqual(search('minuman').sort(), ['MNM-001', 'MNM-002', 'TEH-1']);
   });
 
+  await t('tanda - dan spasi diabaikan di semua pencarian barang (bk17 = bk 17 = BK-17)', async () => {
+    const s = createServices(await Database.open(null));
+    const names = { OSAKA: 'Baskom Osaka BK-17CH Polin', B140: 'Baskom 14" BK-140 Polin', B5226: 'Baskom 28" BK-5226 Polin', B31: 'Baskom 31 Warna Soft - Bk - 31 SP Polin', LAIN: 'Baskom 17 Liter BK-99' };
+    s.importRows(Object.entries(names).map(([sku, n], i) => ({ Barcode: `89900000000${i}`, SKU: `X-${sku}`, Nama_Barang: n, Harga_Jual: 1000, Stok_Awal_Toko: 5, Stok_Awal_Gudang: 5 })));
+    const want = { OSAKA: ['bk17', 'bk 17', 'BK-17', 'bk-17ch', 'bk17 polin'], B140: ['bk 140', 'bk140', 'BK-140'], B5226: ['bk5226', 'bk 5226'], B31: ['bk31', 'bk 31', 'bk-31', 'bk31sp'] };
+    for (const [sku, qs] of Object.entries(want)) {
+      for (const q of qs) assert.strictEqual(skus(s.searchProducts({ q }))[0], `X-${sku}`, `saran: ${q}`);
+      for (const q of qs.filter((x) => x !== 'bk17 polin')) assert.deepStrictEqual(skus(s.listProducts({ q })), [`X-${sku}`], `daftar barang: ${q}`);
+    }
+    assert.deepStrictEqual(skus(s.searchProducts({ q: 'bk141' })), []); // kode berangka tidak ditebak
+    assert.strictEqual(skus(s.searchProducts({ q: 'xosaka' }))[0], 'X-OSAKA'); // SKU tanpa tanda -
+    s.createTransferDoc({ from_zone: 'warehouse', to_zone: 'floor', items: [{ sku: 'X-OSAKA', qty: 1, pack_type: 'Biji' }], reason: 'uji' });
+    for (const q of ['bk17', 'bk 17', 'uji']) assert.strictEqual(s.listTransferDocs({ q }).length, 1, `riwayat mutasi: ${q}`);
+    assert.strictEqual(s.listTransferDocs({ q: 'bk140' }).length, 0);
+    assert.strictEqual(s.listTransfers({ q: 'bk17' }).length, 1);
+    assert.strictEqual(s.listOpnames({ q: 'bk17' }).length, 0);
+  });
+
   await t('batas jumlah saran', () => {
     assert.strictEqual(search('a', 2).length, 2);
     assert.strictEqual(rankProducts(all, 'a', 999).length <= 50, true);
