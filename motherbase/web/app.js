@@ -152,6 +152,8 @@ const isOwnerKeuangan = () => ['owner', 'pemilik_keuangan'].includes(peran());
 const isKeuanganKantor = () => ['owner', 'admin_kantor'].includes(peran());
 // AR: hanya Keuangan → Faktur & Pembayaran (faktur pemasok, pembayaran, dan pembagiannya)
 const isAR = () => peran() === 'ar';
+// Shopee (admin Shopee): hanya mengecek stok. Menu Stok (tab Cari stok, semua toko) dan Stok Shopee; tanpa toko sendiri.
+const isShopee = () => peran() === 'shopee';
 // Gudang (admin gudang) & admin kantor: menu Ringkasan, Penjualan, dan Keuangan disembunyikan; halaman pertama = Stok & Barang
 const TANPA_MENU = { gudang: ['ringkasan', 'penjualan', 'keuangan'], admin_kantor: ['ringkasan', 'penjualan', 'keuangan'] };
 const tanpaMenu = () => TANPA_MENU[peran()] || [];
@@ -159,7 +161,7 @@ const tanpaMenu = () => TANPA_MENU[peran()] || [];
 // di Pesanan Pelanggan. Asisten AI dibatasi di Edge Function (alat penjualan tidak diberikan untuk peran ini).
 const tanpaPenjualan = () => tanpaMenu().includes('penjualan');
 const isKantor = () => ['owner', 'admin_kantor', 'gudang', 'purchasing'].includes(peran());
-const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', ar: 'AR (faktur & pembayaran pemasok)' };
+const LABEL_PERAN = { owner: 'Owner', admin_kantor: 'Admin kantor', gudang: 'Gudang', purchasing: 'Purchasing', pemilik_toko: 'Pemilik toko', pemilik_keuangan: 'Pemilik toko + Keuangan', staf_toko: 'Staf toko (laporan barang)', shopee: 'Shopee (cek stok & stok Shopee)', ar: 'AR (faktur & pembayaran pemasok)' };
 const namaToko = (k) => { const t = S.toko.find((x) => x.kode === k); return t ? t.nama : k || '-'; };
 const head = (judul, ket, kanan = '') => `<div class="page-head"><div><h1>${esc(judul)}</h1>${ket ? `<p>${ket}</p>` : ''}</div>${kanan ? `<div class="row">${kanan}</div>` : ''}</div>`;
 const pilihToko = (id, nilai = '', semua = 'Semua toko') => `<select id="${id}" aria-label="Toko">${semua ? `<option value="">${esc(semua)}</option>` : ''}${S.toko.map((t) =>
@@ -248,6 +250,7 @@ const HALAMAN = [
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
 const boleh = (h) => (isStafToko() ? ['stok', 'shopee', 'laporan'].includes(h.id) : isAR() ? ['shopee', 'keuangan'].includes(h.id)
+  : isShopee() ? ['stok', 'shopee'].includes(h.id)
   : tanpaMenu().includes(h.id) ? false
   : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
   || (h.untuk === 'keuangan' && isKeuangan()));
@@ -758,14 +761,16 @@ async function hStok(el, { grup = 'stok' } = {}) {
   const sesuai = grup === 'sesuai';
   const kunciTab = sesuai ? 'tabPenyesuaian' : 'tabStok';
   const daftar = sesuai ? [['kantor', 'Opname dari kantor'], ['sesuai', 'Penyesuaian persediaan'], ['so', 'Review stok opname'], ['selisih', 'Selisih vs Trizone']]
-    : [['cari', 'Cari stok'], ['lambat', 'Stok lambat'], ['dok', 'Mutasi & penerimaan'], ...(isKantor() ? [['barang', 'Master Barang']] : [])];
+    : isShopee() ? [['cari', 'Cari stok']]
+      : [['cari', 'Cari stok'], ['lambat', 'Stok lambat'], ['dok', 'Mutasi & penerimaan'], ...(isKantor() ? [['barang', 'Master Barang']] : [])];
   // Tab terakhir diingat
   let tab = daftar.some(([k]) => k === S[kunciTab]) ? S[kunciTab] : daftar[0][0];
   el.innerHTML = `${head(sesuai ? 'Penyesuaian' : isKantor() ? 'Stok & Barang' : 'Stok', sesuai
     ? 'Mengubah dan memeriksa stok toko dari kantor: opname dari kantor (tarik stok, hitung, kirim ke toko), penyesuaian persediaan per barang, review stok opname dari toko, dan selisih stok Trizone terhadap hitungan mother base.'
     : isKantor()
       ? 'Stok terkini tiap toko (dari Trizone), barang yang lama tidak terjual, riwayat mutasi & penerimaan toko; Master Barang: kode, barcode, harga jual, dan satuan untuk semua toko.'
-      : 'Stok terkini toko (dari Trizone), barang yang lama tidak terjual, dan riwayat mutasi & penerimaan toko.', tombolTarik('stTarik'))}
+      : isShopee() ? 'Stok terkini tiap toko (dari Trizone) per lokasi: Display, Gudang, BS, dan Shopee. Hanya melihat.'
+        : 'Stok terkini toko (dari Trizone), barang yang lama tidak terjual, dan riwayat mutasi & penerimaan toko.', tombolTarik('stTarik'))}
     ${tabs('stTab', daftar, tab)}<div id="stIsi"></div>`;
   pasangTabs(el, 'stTab', (t) => { tab = t; S[kunciTab] = t; tampil(); });
   const isi = $('#stIsi', el);
@@ -5058,9 +5063,10 @@ const SHOPEE = { cekDiBawah: 3, lamaMenit: 90, segarMs: 60000 };
 async function hShopee(el) {
   const tokoku = PERAN_TOKO.includes(peran()) ? [S.profil.kode_toko, ...(S.profil.toko_lain || [])].filter(Boolean) : [];
   const f = S.shopee || (S.shopee = { toko: '', cari: '', saring: 'semua', urut: 'nama' });
-  const bolehTarik = isKantor() || tokoku.length > 0;
+  const semuaToko = isKantor() || isShopee();   // boleh menarik data semua toko
+  const bolehTarik = semuaToko || tokoku.length > 0;
   el.innerHTML = `${head('Stok Shopee', 'Stok Gudang Shopee tiap toko menurut data terakhir yang dikirim toko. Hanya melihat. Periksa jam datanya sebelum dipakai.',
-    `<span class="muted small" id="shDimuat"></span><button class="btn sm" id="shMuat">Muat ulang</button>${bolehTarik ? tombolTarik('shTarik', isKantor() ? 'Tarik data terbaru' : 'Tarik data toko saya') : ''}`)}
+    `<span class="muted small" id="shDimuat"></span><button class="btn sm" id="shMuat">Muat ulang</button>${bolehTarik ? tombolTarik('shTarik', semuaToko ? 'Tarik data terbaru' : 'Tarik data toko saya') : ''}`)}
     <div id="shPeringatan"></div>
     <div class="card"><div class="card-head"><div><h2>Per toko</h2><div class="muted small">Klik satu toko untuk melihat barangnya saja.</div></div></div>
       <div id="shToko"><div class="kosong">Memuat…</div></div></div>
@@ -5165,7 +5171,7 @@ async function hShopee(el) {
   $('#shUnduh', el).addEventListener('click', () => (el._shUnduh ? el._shUnduh() : toast('Tunggu data selesai dimuat.')));
   $('#shMuat', el).addEventListener('click', (e) => sibuk(e.currentTarget, () => muat()));
   if (bolehTarik) {
-    $('#shTarik', el).addEventListener('click', (e) => tarikData(isKantor() ? f.toko || null : S.profil.kode_toko, () => muat(true), e.currentTarget));
+    $('#shTarik', el).addEventListener('click', (e) => tarikData(semuaToko ? f.toko || null : S.profil.kode_toko, () => muat(true), e.currentTarget));
   }
   // Diperbarui sendiri selama halaman ini terbuka
   const t = setInterval(() => { if (ini !== rute || !el.isConnected) { clearInterval(t); return; } if (!document.hidden) muat(true); }, SHOPEE.segarMs);

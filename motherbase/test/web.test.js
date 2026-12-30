@@ -2114,7 +2114,8 @@ function pdfTeks(halaman) {
     ok('toko: owner membuat kunci (tampil sekali), memetakan pelanggan Accurate');
 
     await buka('pengguna');
-    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 5);
+    assert.strictEqual((await page.$$('#pgDaftar tbody tr')).length, 6);
+    assert.match(await page.innerText('#pgDaftar tr:has-text("shopee@contoh.local")'), /Shopee \(cek stok & stok Shopee\)/);
     assert.match(await page.innerText('#pgDaftar tr:has-text("ar@contoh.local")'), /AR \(faktur & pembayaran pemasok\)/);
     await page.click('#pgDaftar tr.klik:has-text("admin@contoh.local")');
     await page.fill('#uNama', 'Admin Kantor Pusat');
@@ -2396,6 +2397,38 @@ function pdfTeks(halaman) {
     await page.click('.modal-kaki .btn.primary');
     await shot('13b-pemilik-keuangan');
     ok('pemilik toko + keuangan: owner memberi toko utama + toko lain (centang, cabut, kembalikan), menu toko + Keuangan, data dua tokonya, Keuangan dua toko dengan saldo awal & pengaturan bisa diubah, aturan bank semua toko tidak bisa diubah, halaman kantor dialihkan');
+
+    // Peran shopee: hanya Stok (Cari stok semua toko) dan Stok Shopee; boleh menarik data terbaru semua toko
+    await page.click('#btnKeluar');
+    await page.waitForSelector('#lgEmail');
+    await masuk('shopee@contoh.local', 'shopee123');
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['stok', 'shopee']);
+    assert.match(await page.textContent('.side-foot'), /Shopee \(cek stok & stok Shopee\)/);
+    await page.waitForSelector('#stHasil tbody tr');
+    assert.match(await page.textContent('#isi h1'), /^Stok$/);
+    assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari']);
+    const tokoStokSh = (await db('select distinct kode_toko from stok_toko order by 1')).map((x) => x.kode_toko);
+    assert.ok(tokoStokSh.length >= 2);
+    assert.deepStrictEqual(await page.$$eval('#stToko option', (o) => o.map((x) => x.value).filter(Boolean).sort()), (await db('select kode from toko order by 1')).map((x) => x.kode));
+    await page.fill('#stCari', 'RTN-002');
+    await page.waitForFunction((n) => document.querySelectorAll('#stHasil tbody tr').length === n, (await db("select count(*)::int as n from stok_toko where sku ilike '%RTN-002%'"))[0].n);
+    assert.deepStrictEqual([...new Set(await page.$$eval('#stHasil tbody tr', (r) => r.map((x) => x.cells[0].innerText.trim())))].sort(),
+      (await db("select distinct kode_toko from stok_toko where sku ilike '%RTN-002%' order by 1")).map((x) => x.kode_toko));
+    await page.fill('#stCari', '');
+    for (const h of ['ringkasan', 'penjualan', 'pesanan', 'laporan', 'penyesuaian', 'keuangan', 'pembelian', 'pengguna', 'asisten']) {
+      await page.goto(`${BASE}/#${h}`);
+      await page.waitForSelector('#stTab');
+      assert.match(await page.textContent('#isi h1'), /^Stok$/, `shopee: #${h} dialihkan`);
+    }
+    await page.click('.nav a[data-h="shopee"]');
+    await page.waitForSelector('#shToko tr[data-toko="TRP"]');
+    assert.doesNotMatch(await page.innerText('#shToko'), /toko saya/);
+    assert.strictEqual((await page.textContent('#shTarik')).trim(), 'Tarik data terbaru');
+    await page.click('#shTarik');
+    await toastCocok(/Permintaan dikirim ke \d+ toko/);
+    await tungguDb("select bool_and(s.minta_update_oleh = 'Admin Shopee') from toko t join toko_status s on s.kode_toko = t.kode where t.aktif", [true]);
+    await shot('14b-peran-shopee');
+    ok('peran shopee: menu hanya Stok & Stok Shopee, Cari stok semua toko (tanpa tab lain), halaman lain dialihkan, tarik data terbaru semua toko');
 
     // Login dengan kata sandi salah memang dibalas 400 (disengaja di awal uji)
     const nyata = kesalahan.filter((k) => !/favicon/.test(k) && !/invalid_credentials/.test(k) && !/status of 400/.test(k) && !/sudah diopname kantor/.test(k) && !/sudah terdaftar|status of 409|tercatat di \d+ riwayat/.test(k) && !/belum ada di Penerimaan Barang/.test(k) && !/(TIDAK-ADA-123|TIDAK-ADA-9|SALAH-[12]) tidak ada di daftar barang/.test(k));

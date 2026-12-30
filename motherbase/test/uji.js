@@ -249,7 +249,7 @@ function fileAccurate() {
   run('postgres', ['-c', `drop database if exists ${DB}`]);
   run('postgres', ['-c', `create database ${DB}`]);
   const dir = path.join(__dirname, '..', 'supabase');
-  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'migrations/20261221000038_keuangan_pembulatan.sql', 'migrations/20261221000039_keuangan_aset_tetap.sql', 'migrations/20261230000040_stok_shopee.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
+  for (const f of ['tests/stub_supabase.sql', 'migrations/20261116000001_mother_base.sql', 'migrations/20261116000002_aplikasi.sql', 'migrations/20261116000003_import_barang.sql', 'migrations/20261119000004_satuan_masuk.sql', 'migrations/20261119000005_tanpa_principal.sql', 'migrations/20261119000006_pembatalan_nota.sql', 'migrations/20261120000007_filter_stok.sql', 'migrations/20261120000008_pesanan_toko.sql', 'migrations/20261120000009_minta_update.sql', 'migrations/20261122000010_opname_kantor.sql', 'migrations/20261123000011_riwayat_stok.sql', 'migrations/20261123000012_dokumen_batal.sql', 'migrations/20261123000013_kata_sandi.sql', 'migrations/20261123000014_laporan_mutasi.sql', 'migrations/20261123000015_mutasi_penjualan.sql', 'migrations/20261124000016_retur_barang.sql', 'migrations/20261124000017_penjualan_toko_item.sql', 'migrations/20261124000018_stok_penjualan_toko_item.sql', 'migrations/20261124000019_omzet_kategori_harian.sql', 'migrations/20261124000020_omzet_kategori_toko.sql', 'migrations/20261127000021_retur_dikirim.sql', 'migrations/20261130000022_hapus_pengguna.sql', 'migrations/20261202000023_laporan_penerimaan.sql', 'migrations/20261203000024_peran_staf_toko.sql', 'migrations/20261203000025_staf_toko_laporan_retur.sql', 'migrations/20261203000026_batal_opname_diterapkan.sql', 'migrations/20261210000027_harga_kategori_toko.sql', 'migrations/20261210000028_keuangan.sql', 'migrations/20261211000029_keuangan_bank.sql', 'migrations/20261211000030_peran_ar.sql', 'migrations/20261211000031_keuangan_faktur.sql', 'migrations/20261211000032_keuangan_persediaan.sql', 'migrations/20261212000033_nota_kartu_stok.sql', 'migrations/20261213000034_penerimaan_dicatat.sql', 'migrations/20261213000035_peran_pemilik_keuangan.sql', 'migrations/20261213000036_toko_per_akun_keuangan.sql', 'migrations/20261215000037_opname_waktu_hitung.sql', 'migrations/20261221000038_keuangan_pembulatan.sql', 'migrations/20261221000039_keuangan_aset_tetap.sql', 'migrations/20261230000040_stok_shopee.sql', 'migrations/20261230000041_peran_shopee.sql', 'migrations/20261230000042_peran_shopee_akses.sql', 'seed.sql']) run(DB, ['-f', path.join(dir, f)]);
   const q = (sql) => run(DB, [], sql + ';');
   const lit = (o) => `'${JSON.stringify(o).replace(/'/g, "''")}'::jsonb`;
   // Seperti Supabase: anon & authenticated punya hak tabel, RLS yang membatasi
@@ -2007,6 +2007,52 @@ function fileAccurate() {
   assert.ok(!shp(STRP).toko.some((t) => t.kode === 'MLG'));
   q("update toko set aktif = true where kode = 'MLG'");
   ok('stok Shopee: semua peran (owner, admin, purchasing, pemilik toko, staf toko, AR) melihat stok Gudang Shopee semua toko aktif dengan waktu datanya, hanya jumlah (tanpa harga), barang 0 tidak ikut, tanpa akun ditolak, stok_toko tetap tertutup untuk toko lain');
+  }
+
+  // ---------------------------------------------------------------- Peran shopee: hanya cek stok & stok Shopee (migrasi 41-42)
+  {
+  const USH = '00000000-0000-0000-0000-0000000000a9';
+  q(`insert into auth.users (id, email) values ('${USH}', 'shopee@uji.local')`);
+  assert.throws(() => sebagai(ADMIN, "select public.atur_pengguna('shopee@uji.local', 'Admin Shopee', 'shopee', null, true)"), /Hanya owner/);
+  sebagai(OWNER, "select public.atur_pengguna('shopee@uji.local', 'Admin Shopee', 'shopee', null, true)");
+  const sy = JSON.parse(sebagai(USH, 'select public.saya()'));
+  assert.deepStrictEqual([sy.peran, sy.kode_toko], ['shopee', null]);
+  const hitung = (uid, sql) => Number(sebagai(uid, sql));
+  // Terbuka: stok & daftar barang semua toko, cari stok, daftar toko, stok Shopee, minta data terbaru
+  const nStok = Number(q('select count(*) from stok_toko'));
+  assert.ok(Number(q('select count(distinct kode_toko) from stok_toko')) >= 2 && nStok > 0);
+  assert.strictEqual(hitung(USH, 'select count(*) from stok_toko'), nStok);
+  assert.strictEqual(hitung(USH, 'select count(*) from produk_toko'), Number(q('select count(*) from produk_toko')));
+  assert.strictEqual(hitung(USH, 'select count(*) from public.laporan_stok_produk(null, null, 5000)'), Math.min(nStok, 5000));
+  assert.strictEqual(hitung(USH, "select count(*) from public.laporan_stok_produk(null, 'TRP', 5000)"), Number(q("select count(*) from stok_toko where kode_toko = 'TRP'")));
+  assert.ok(JSON.parse(sebagai(USH, 'select public.pilihan_filter_stok()')).kategori.length > 0);
+  assert.strictEqual(hitung(USH, 'select count(*) from public.status_koneksi_toko()'), Number(q('select count(*) from toko')));
+  assert.deepStrictEqual(JSON.parse(sebagai(USH, 'select public.stok_shopee()')), JSON.parse(sebagai(OWNER, 'select public.stok_shopee()')));
+  assert.strictEqual(hitung(USH, 'select public.minta_update_toko()'), Number(q('select count(*) from toko where aktif')));
+  assert.strictEqual(hitung(USH, "select public.minta_update_toko('MLG')"), 1);
+  assert.strictEqual(q("select minta_update_oleh from toko_status where kode_toko = 'MLG'"), 'Admin Shopee');
+  // Tertutup: penjualan, uang, harga beli, dokumen stok, master kantor, pengguna lain, keuangan; tidak bisa mengubah stok
+  for (const t of ['penjualan', 'shift', 'pembatalan_nota', 'pesanan_toko', 'mutasi_toko', 'penerimaan_toko', 'stok_opname', 'stok_toko_riwayat', 'toko_status',
+    'produk', 'harga_beli', 'opname_kantor', 'faktur', 'pembayaran', 'jurnal', 'aset_tetap']) {
+    assert.ok(Number(q(`select count(*) from ${t}`)) >= 0);
+    let n;
+    try { n = hitung(USH, `select count(*) from ${t}`); } catch (e) { assert.match(String(e.message || e), /permission denied/, t); n = 0; }
+    assert.strictEqual(n, 0, `peran shopee tidak boleh membaca ${t}`);
+  }
+  assert.strictEqual(hitung(USH, 'select count(*) from pengguna'), 1);
+  assert.throws(() => sebagai(USH, `select public.keuangan_neraca('TRP', '${q('select mb.tgl_wib(now())')}')`), /owner dan admin kantor/);
+  assert.throws(() => sebagai(USH, "select public.buat_opname_kantor('TRP', 'x', '[]'::jsonb)"), /./);
+  const stokSblm = q("select md5(string_agg(kode_toko || sku || display || gudang || bs || shopee, ',' order by kode_toko, sku)) from stok_toko");
+  try { sebagai(USH, 'update stok_toko set shopee = 99, display = 99'); } catch (e) { assert.match(String(e.message || e), /permission denied|row-level security/); }
+  try { sebagai(USH, "delete from stok_toko where kode_toko = 'TRP'"); } catch (e) { assert.match(String(e.message || e), /permission denied|row-level security/); }
+  assert.strictEqual(q("select md5(string_agg(kode_toko || sku || display || gudang || bs || shopee, ',' order by kode_toko, sku)) from stok_toko"), stokSblm);
+  // Peran lain tidak berubah: staf toko hanya tokonya, AR tanpa toko dan tidak boleh minta data
+  assert.strictEqual(hitung(STRP, "select count(*) from stok_toko where kode_toko = 'MLG'"), 0);
+  assert.strictEqual(hitung(STRP, 'select count(*) from public.status_koneksi_toko()'), JSON.parse(sebagai(STRP, 'select public.saya()')).toko_lain.length + 1);
+  assert.strictEqual(hitung(UAR, 'select count(*) from public.status_koneksi_toko()'), 0);
+  assert.throws(() => sebagai(UAR, 'select public.minta_update_toko()'), /hanya untuk toko Anda sendiri/);
+  assert.strictEqual(hitung(OWNER, 'select public.minta_update_toko()'), Number(q('select count(*) from toko where aktif')));
+  ok('peran shopee: dibuat owner tanpa toko; membaca stok & daftar barang semua toko, cari stok, daftar toko, stok Shopee, minta data terbaru; penjualan, uang, harga beli, dokumen stok, master kantor & keuangan tertutup; tidak bisa mengubah stok; staf toko & AR tidak berubah');
   }
 
   console.log(`\n${lulus} uji lulus`);
