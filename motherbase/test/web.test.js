@@ -310,7 +310,7 @@ function pdfTeks(halaman) {
     ok('pesanan pelanggan: belum diambil (tanda lewat, deposit tertahan), semua status, filter toko & cari, rincian batal, CSV');
 
     const menuKantor = await page.$$eval('.nav a[data-h]', (a) => a.map((x) => x.dataset.h));
-    assert.ok(menuKantor.includes('stok') && menuKantor.indexOf('penyesuaian') === menuKantor.indexOf('stok') + 1 && !menuKantor.includes('opname'), 'Stock Opname ada di menu Penyesuaian');
+    assert.ok(menuKantor.includes('stok') && menuKantor.indexOf('shopee') === menuKantor.indexOf('stok') + 1 && menuKantor.indexOf('penyesuaian') === menuKantor.indexOf('stok') + 2 && !menuKantor.includes('opname'), 'Stock Opname ada di menu Penyesuaian');
     // Alamat lama #opname membuka tab Opname dari kantor di menu Penyesuaian
     await page.evaluate(() => { location.hash = 'opname'; });
     await page.waitForSelector('#okToko');
@@ -1950,11 +1950,72 @@ function pdfTeks(halaman) {
     assert.deepStrictEqual(await db("select hpp_otomatis from keuangan_toko where kode_toko = 'TRP'"), [{ hpp_otomatis: false }]);
     ok('keuangan persediaan (owner): nilai dagang / BS / dalam perjalanan / belum ditagih = hitungan database, harga pokok dari faktur (Coly → Biji, tanpa PPN) & pricelist, cari & Excel, pilih surat jalan faktur (nomor salah ditolak), jurnal HPP otomatis dinyalakan → neraca = hitungan & seimbang, dimatikan lagi');
 
+    // Stok Shopee (owner): stok Gudang Shopee per toko dengan jam datanya, kolom per toko, perlu dicek, cari, pilih toko, Excel, data lama ditandai
+    const mlgAsli = await db("select sku, shopee, per_waktu from stok_toko where kode_toko = 'MLG'");
+    await db("update stok_toko set per_waktu = now() where kode_toko = 'MLG'");
+    await db("update stok_toko set shopee = 2 where kode_toko = 'MLG' and sku = 'PLJ-002'");
+    const shDb = await db('select s.kode_toko, s.sku, s.shopee::int as n from stok_toko s where s.shopee <> 0 order by s.sku, s.kode_toko');
+    const shTrp = shDb.filter((x) => x.kode_toko === 'TRP');
+    const shMlg = shDb.filter((x) => x.kode_toko === 'MLG');
+    assert.ok(shTrp.length >= 1 && shMlg.length >= 1, JSON.stringify(shDb));
+    const tokoSh = async () => Object.fromEntries(await page.$$eval('#shToko tr[data-toko]', (r) => r.map((x) => [x.dataset.toko, [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim())])));
+    const barisSh = async () => page.$$eval('#shDaftar tbody tr', (r) => r.map((x) => [...x.cells].map((c) => c.innerText.replace(/\s+/g, ' ').trim())));
+    const kepalaSh = async () => page.$$eval('#shDaftar thead th', (h) => h.map((x) => x.textContent.trim()));
+    await buka('shopee');
+    await page.waitForSelector('#shDaftar tbody tr');
+    let tk = await tokoSh();
+    assert.deepStrictEqual([tk.TRP[1], tk.TRP[2]], [String(shTrp.length), String(shTrp.reduce((n, x) => n + x.n, 0))]);
+    assert.deepStrictEqual([tk.MLG[1], tk.MLG[2], tk.MLG[3]], [String(shMlg.length), String(shMlg.reduce((n, x) => n + x.n, 0)), String(shMlg.filter((x) => x.n < 3).length)]);
+    assert.match(tk.MLG[4], /baru$/);
+    assert.deepStrictEqual(await kepalaSh(), ['SKU', 'Barang', 'Merk', 'MLG', 'TRP', 'Total']);
+    const skuSh = [...new Set(shDb.map((x) => x.sku))];
+    const qSh = (sku, kode) => { const x = shDb.find((y) => y.sku === sku && y.kode_toko === kode); return x ? String(x.n) : '-'; };
+    assert.deepStrictEqual((await barisSh()).map((r) => [r[0], r[3], r[4], r[5]]).sort(),
+      skuSh.map((k) => [k, qSh(k, 'MLG'), qSh(k, 'TRP'), String(shDb.filter((x) => x.sku === k).reduce((n, x) => n + x.n, 0))]).sort());
+    assert.strictEqual(await page.locator('#shDaftar tr[data-sku="PLJ-002"] .pill.warn').count(), 1, 'stok di bawah 3 ditandai');
+    assert.match(await page.textContent('#shDimuat'), /^Dimuat \d\d[.:]\d\d$/);
+    await shot('14a-stok-shopee');
+    // Perlu dicek; cari tanpa tanda hubung
+    await page.selectOption('#shSaring', 'cek');
+    assert.deepStrictEqual((await barisSh()).map((r) => r[0]).sort(), [...new Set(shDb.filter((x) => x.n < 3).map((x) => x.sku))].sort());
+    await page.selectOption('#shSaring', 'semua');
+    await page.fill('#shCari', 'plj002');
+    assert.deepStrictEqual((await barisSh()).map((r) => r[0]), ['PLJ-002']);
+    await page.fill('#shCari', 'tidak ada barang ini');
+    assert.match(await page.textContent('#shDaftar'), /Tidak ada barang yang cocok/);
+    await page.fill('#shCari', '');
+    // Pilih satu toko: hanya barang toko itu, satu kolom stok; Excel
+    await page.click('#shToko tr[data-toko="TRP"]');
+    assert.match(await page.textContent('#shJudul'), /Gudang Shopee TRP Tropodo/);
+    assert.strictEqual(await page.inputValue('#shPilihToko'), 'TRP');
+    assert.deepStrictEqual(await kepalaSh(), ['SKU', 'Barang', 'Merk', 'Stok Shopee']);
+    assert.deepStrictEqual((await barisSh()).map((r) => [r[0], r[3]]).sort(), shTrp.map((x) => [x.sku, String(x.n)]).sort());
+    const [xlsSh] = await Promise.all([page.waitForEvent('download'), page.click('#shUnduh')]);
+    assert.match(xlsSh.suggestedFilename(), /^Stok_Shopee_TRP_\d{4}-\d\d-\d\d\.xlsx$/);
+    const wbSh = XLSX.readFile(await xlsSh.path());
+    assert.deepStrictEqual(wbSh.SheetNames, ['Stok Shopee', 'Data per']);
+    assert.deepStrictEqual(XLSX.utils.sheet_to_json(wbSh.Sheets['Stok Shopee'], { header: 1 }).slice(1).map((x) => [x[0], x[5]]).sort(), shTrp.map((x) => [x.sku, x.n]).sort());
+    await page.selectOption('#shPilihToko', '');
+    assert.deepStrictEqual(await kepalaSh(), ['SKU', 'Barang', 'Merk', 'MLG', 'TRP', 'Total']);
+    // Data toko yang sudah lama ditandai & diperingatkan setelah Muat ulang
+    await db("update stok_toko set per_waktu = now() - interval '5 hours' where kode_toko = 'MLG'");
+    await page.click('#shMuat');
+    await page.waitForSelector('#shPeringatan .alert.warn:has-text("Malang")');
+    assert.match((await tokoSh()).MLG[4], /5 jam lalu$/);
+    assert.match(await page.textContent('#shPeringatan'), /Tarik data terbaru/);
+    assert.strictEqual(await page.locator('#shTarik').count(), 1);
+    for (const x of mlgAsli) await db("update stok_toko set shopee = $2, per_waktu = $3 where kode_toko = 'MLG' and sku = $1", [x.sku, x.shopee, x.per_waktu]);
+    await page.click('#shMuat');
+    await tunggu(600);
+    ok('stok Shopee (owner): ringkasan per toko dengan jam data, kolom stok per toko = database, stok di bawah 3 ditandai & bisa disaring, cari tanpa tanda hubung, pilih satu toko, Excel, data lama diperingatkan');
+    await buka('keuangan');
+    await page.waitForSelector('#kuTab');
+
     // AR: hanya Keuangan → Faktur & Pembayaran; tanpa pencocokan buku & tombol batal pembayaran
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('ar@contoh.local', 'ar12345');
-    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['keuangan']);
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['shopee', 'keuangan']);
     await page.waitForSelector('#apLihat');
     assert.deepStrictEqual(await page.$$eval('#kuTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['faktur']);
     assert.strictEqual(await page.textContent('#kuInfo'), '', 'AR tanpa peringatan saldo awal');
@@ -1969,6 +2030,12 @@ function pdfTeks(halaman) {
       await page.waitForSelector('#apLihat');
       assert.match(await page.textContent('#isi h1'), /^Keuangan$/, `AR: #${h} dialihkan`);
     }
+    await page.click('.nav a[data-h="shopee"]');
+    await page.waitForSelector('#shToko tr[data-toko="TRP"]');
+    assert.match(await page.textContent('#isi h1'), /^Stok Shopee$/);
+    assert.strictEqual(await page.locator('#shTarik').count(), 0, 'AR tanpa tombol tarik data');
+    await page.goto(`${BASE}/#keuangan`);
+    await page.waitForSelector('#apLihat');
     await shot('13h-keuangan-ar');
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
@@ -1983,7 +2050,7 @@ function pdfTeks(halaman) {
     await page.waitForSelector('#lgEmail');
     await masuk('admin@contoh.local', 'admin123');
     assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'admin kantor: halaman pertama');
-    assert.deepStrictEqual(await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h)), ['pesanan', 'stok', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten']);
+    assert.deepStrictEqual(await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h)), ['pesanan', 'stok', 'shopee', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten']);
     for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
       await page.goto(`${BASE}/#laporan`);
       await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));
@@ -2104,7 +2171,7 @@ function pdfTeks(halaman) {
     assert.match(await page.textContent('#isi h1'), /Stok & Barang/, 'gudang: halaman pertama');
     assert.strictEqual(await page.$eval('.nav a.aktif', (a) => a.dataset.h), 'stok');
     const menuGudang = await page.$$eval('.nav a[data-h]', (x) => x.map((a) => a.dataset.h));
-    assert.deepStrictEqual(menuGudang, ['pesanan', 'stok', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten'], menuGudang.join(','));
+    assert.deepStrictEqual(menuGudang, ['pesanan', 'stok', 'shopee', 'penyesuaian', 'laporan', 'kiriman', 'pembelian', 'toko', 'asisten'], menuGudang.join(','));
     for (const hal of ['keuangan', 'ringkasan', 'penjualan', 'pembatalan', 'pengguna']) {
       await page.goto(`${BASE}/#laporan`);
       await page.waitForFunction(() => /Laporan/.test(document.querySelector('#isi h1')?.textContent || ''));
@@ -2190,7 +2257,7 @@ function pdfTeks(halaman) {
     await page.waitForSelector('#lgEmail');
     await masuk('tropodo@contoh.local', 'toko123');
     const menu = await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h));
-    assert.deepStrictEqual(menu, ['ringkasan', 'penjualan', 'pesanan', 'stok', 'laporan', 'asisten']);
+    assert.deepStrictEqual(menu, ['ringkasan', 'penjualan', 'pesanan', 'stok', 'shopee', 'laporan', 'asisten']);
     await page.click('.nav a[data-h="stok"]');
     await page.waitForSelector('#stTab');
     assert.deepStrictEqual(await page.$$eval('#stTab [data-t]', (b) => b.map((x) => x.dataset.t)), ['cari', 'lambat', 'dok'], 'pemilik toko tanpa stock opname & Master Barang');
@@ -2209,7 +2276,16 @@ function pdfTeks(halaman) {
     await page.click('#btnKeluar');
     await page.waitForSelector('#lgEmail');
     await masuk('staf.tropodo@contoh.local', 'staf123');
-    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['stok', 'laporan']);
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['stok', 'shopee', 'laporan']);
+    const shStaf = (await db("select shopee from stok_toko where kode_toko = 'MLG' and sku = 'PLJ-002'"))[0].shopee;
+    await db("update stok_toko set shopee = 2 where kode_toko = 'MLG' and sku = 'PLJ-002'");
+    await page.click('.nav a[data-h="shopee"]');
+    await page.waitForSelector('#shToko tr[data-toko="MLG"]');
+    assert.match(await page.innerText('#shToko tr[data-toko="TRP"]'), /toko saya/);
+    assert.doesNotMatch(await page.innerText('#shToko tr[data-toko="MLG"]'), /toko saya/);
+    await page.waitForSelector('#shDaftar tr[data-sku="PLJ-002"]');
+    assert.strictEqual((await page.textContent('#shTarik')).trim(), 'Tarik data toko saya');
+    await db("update stok_toko set shopee = $1 where kode_toko = 'MLG' and sku = 'PLJ-002'", [shStaf]);
     for (const h of ['ringkasan', 'penjualan', 'pesanan', 'asisten', 'pembelian', 'keuangan']) {
       await page.goto(`${BASE}/#${h}`);
       await page.waitForSelector('#isi .page-head');
@@ -2292,7 +2368,7 @@ function pdfTeks(halaman) {
     await page.fill('#sbBaru2', 'rahasia-pk-1');
     await page.click('#sbBtn');
     await page.waitForSelector('#isi .page-head');
-    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['ringkasan', 'penjualan', 'pesanan', 'stok', 'laporan', 'keuangan', 'asisten']);
+    assert.deepStrictEqual(await page.$$eval('.nav a', (x) => x.map((a) => a.dataset.h)), ['ringkasan', 'penjualan', 'pesanan', 'stok', 'shopee', 'laporan', 'keuangan', 'asisten']);
     assert.match(await page.textContent('.side-foot'), /Pemilik toko \+ Keuangan · PAM, TRP/);
     await page.waitForSelector('#rkToko tbody tr');
     assert.deepStrictEqual(await page.$$eval('#rkToko tbody tr td:first-child b', (x) => x.map((e) => e.textContent)), ['TRP', 'PAM'], 'data dua tokonya');

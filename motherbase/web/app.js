@@ -237,6 +237,7 @@ const HALAMAN = [
   { id: 'penjualan', judul: 'Penjualan', ikon: '▤', untuk: 'semua' },
   { id: 'pesanan', judul: 'Pesanan Pelanggan', ikon: '⧉', untuk: 'semua' },
   { id: 'stok', judul: 'Stok & Barang', ikon: '▦', untuk: 'semua' },
+  { id: 'shopee', judul: 'Stok Shopee', ikon: '▣', untuk: 'semua' },
   { id: 'penyesuaian', judul: 'Penyesuaian', ikon: '±', untuk: 'kantor' },
   { id: 'laporan', judul: 'Laporan', ikon: '⇩', untuk: 'semua' },
   { id: 'keuangan', judul: 'Keuangan', ikon: '¤', untuk: 'keuangan' },
@@ -246,7 +247,7 @@ const HALAMAN = [
   { id: 'asisten', judul: 'Asisten AI', ikon: '✦', untuk: 'semua' },
   { id: 'pengguna', judul: 'Pengguna', ikon: '☺', untuk: 'owner' },
 ];
-const boleh = (h) => (isStafToko() ? ['stok', 'laporan'].includes(h.id) : isAR() ? h.id === 'keuangan'
+const boleh = (h) => (isStafToko() ? ['stok', 'shopee', 'laporan'].includes(h.id) : isAR() ? ['shopee', 'keuangan'].includes(h.id)
   : tanpaMenu().includes(h.id) ? false
   : h.untuk === 'semua' || (h.untuk === 'kantor' && isKantor()) || (h.untuk === 'owner' && isOwner())
   || (h.untuk === 'keuangan' && isKeuangan()));
@@ -5050,7 +5051,128 @@ async function hKeuangan(el) {
   tampil();
 }
 
-const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, penyesuaian: hPenyesuaian, laporan: hLaporan, keuangan: hKeuangan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
+// ================================================================ Stok Shopee (semua pengguna, hanya melihat)
+// Stok Gudang Shopee tiap toko dari kiriman data terakhir toko (fungsi stok_shopee, migrasi 40). Dipakai untuk mengecek
+// stok yang dijual di Shopee, jadi jam datanya selalu ditampilkan dan data yang sudah lama ditandai.
+const SHOPEE = { cekDiBawah: 3, lamaMenit: 90, segarMs: 60000 };
+async function hShopee(el) {
+  const tokoku = PERAN_TOKO.includes(peran()) ? [S.profil.kode_toko, ...(S.profil.toko_lain || [])].filter(Boolean) : [];
+  const f = S.shopee || (S.shopee = { toko: '', cari: '', saring: 'semua', urut: 'nama' });
+  const bolehTarik = isKantor() || tokoku.length > 0;
+  el.innerHTML = `${head('Stok Shopee', 'Stok Gudang Shopee tiap toko menurut data terakhir yang dikirim toko. Hanya melihat. Periksa jam datanya sebelum dipakai.',
+    `<span class="muted small" id="shDimuat"></span><button class="btn sm" id="shMuat">Muat ulang</button>${bolehTarik ? tombolTarik('shTarik', isKantor() ? 'Tarik data terbaru' : 'Tarik data toko saya') : ''}`)}
+    <div id="shPeringatan"></div>
+    <div class="card"><div class="card-head"><div><h2>Per toko</h2><div class="muted small">Klik satu toko untuk melihat barangnya saja.</div></div></div>
+      <div id="shToko"><div class="kosong">Memuat…</div></div></div>
+    <div class="card"><div class="card-head"><div><h2 id="shJudul">Barang di Gudang Shopee</h2><div class="muted small" id="shSub"></div></div>
+      <div class="row" style="flex-wrap:wrap"><select id="shPilihToko" aria-label="Toko"></select>
+        <input id="shCari" placeholder="Cari nama, SKU, barcode, merk…" aria-label="Cari barang" value="${esc(f.cari)}" style="min-width:220px">
+        <select id="shSaring" aria-label="Tampilkan"><option value="semua">Semua stok Shopee</option><option value="cek">Perlu dicek (di bawah ${SHOPEE.cekDiBawah})</option></select>
+        <select id="shUrut" aria-label="Urutkan"><option value="nama">Nama A–Z</option><option value="sedikit">Stok paling sedikit dulu</option><option value="banyak">Stok paling banyak dulu</option></select>
+        <button class="btn sm" id="shUnduh">Unduh Excel</button></div></div>
+      <div id="shDaftar"><div class="kosong">Memuat…</div></div></div>`;
+  $('#shSaring', el).value = f.saring;
+  $('#shUrut', el).value = f.urut;
+  let data = null;
+  const ini = rute;
+  const padat = (v) => String(v || '').toLowerCase().replace(/[\s-]+/g, '');
+  const perluCek = (n) => n !== 0 && n < SHOPEE.cekDiBawah;
+  const sel = (n) => (n === undefined ? '<span class="muted">-</span>' : n < 0 ? `<span class="pill bad">${num(n)}</span>` : perluCek(n) ? `<span class="pill warn">${num(n)}</span>` : `<b>${num(n)}</b>`);
+  const umurMenit = (t) => (t ? (Date.now() - new Date(t).getTime()) / 60000 : null);
+  const jamData = (t) => {
+    const u = umurMenit(t.per_waktu);
+    if (u === null) return '<span class="muted">belum ada data dari toko</span>';
+    return `${esc(fmtWaktu(t.per_waktu))} ${u > SHOPEE.lamaMenit ? `<span class="pill warn">${u >= 1440 ? `${num(Math.floor(u / 1440))} hari lalu` : `${num(Math.floor(u / 60))} jam lalu`}</span>` : '<span class="pill ok">baru</span>'}`;
+  };
+
+  function tampil() {
+    if (!data) return;
+    const ringkas = data.toko.map((t) => {
+      const b = data.baris.filter((x) => x.kode_toko === t.kode);
+      return { ...t, barang: b.length, total: b.reduce((n, x) => n + Number(x.shopee), 0), cek: b.filter((x) => perluCek(Number(x.shopee))).length };
+    });
+    if (f.toko && !ringkas.some((t) => t.kode === f.toko)) f.toko = '';
+    const berstok = ringkas.filter((t) => t.barang);
+    const lama = berstok.filter((t) => umurMenit(t.per_waktu) > SHOPEE.lamaMenit);
+    $('#shPeringatan', el).innerHTML = lama.length
+      ? `<div class="alert warn" style="margin-bottom:14px">Data <b>${esc(lama.map((t) => t.nama).join(', '))}</b> sudah lebih dari ${SHOPEE.lamaMenit} menit. Stoknya mungkin sudah berubah di toko${
+        bolehTarik ? ': klik <b>Tarik data terbaru</b> sebelum dipakai' : ': minta kantor / toko menarik data terbaru sebelum dipakai'}.</div>` : '';
+    $('#shToko', el).innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Toko</th><th class="num">Barang</th><th class="num">Total (Biji)</th><th class="num">Perlu dicek</th><th>Data per</th></tr></thead><tbody>
+      ${ringkas.map((t) => `<tr class="klik${t.kode === f.toko ? ' aktif' : ''}" data-toko="${esc(t.kode)}" tabindex="0"${t.kode === f.toko ? ' style="background:var(--accent-soft)"' : ''}>
+        <td><b>${esc(t.kode)}</b> ${esc(t.nama)}${tokoku.includes(t.kode) ? ' <span class="pill info">toko saya</span>' : ''}</td>
+        <td class="num">${t.barang ? num(t.barang) : '<span class="muted">0</span>'}</td><td class="num">${t.barang ? `<b>${num(t.total)}</b>` : '<span class="muted">0</span>'}</td>
+        <td class="num">${t.cek ? `<span class="pill warn">${num(t.cek)}</span>` : '<span class="muted">-</span>'}</td><td>${jamData(t)}</td></tr>`).join('')}
+      <tr style="background:var(--panel-2)"><td><b>Semua toko</b></td><td class="num"><b>${num(new Set(data.baris.map((x) => x.sku)).size)}</b></td>
+        <td class="num"><b>${num(ringkas.reduce((n, t) => n + t.total, 0))}</b></td><td class="num">${num(ringkas.reduce((n, t) => n + t.cek, 0))}</td><td></td></tr></tbody></table></div>`;
+    $('#shPilihToko', el).innerHTML = `<option value="">Semua toko</option>${ringkas.map((t) => `<option value="${esc(t.kode)}" ${t.kode === f.toko ? 'selected' : ''}>${esc(t.kode)} · ${esc(t.nama)} (${num(t.barang)})</option>`).join('')}`;
+
+    // Satu baris per barang; kolom jumlah per toko (semua toko yang punya stok Shopee, atau hanya toko yang dipilih)
+    const kolom = f.toko ? ringkas.filter((t) => t.kode === f.toko) : berstok;
+    const per = new Map();
+    for (const x of data.baris) {
+      if (f.toko && x.kode_toko !== f.toko) continue;
+      const b = per.get(x.sku) || { sku: x.sku, nama: x.nama, merk: x.merk || '', kategori: x.kategori || '', barcode: x.barcode || '', q: {}, total: 0 };
+      b.q[x.kode_toko] = Number(x.shopee);
+      b.total += Number(x.shopee);
+      per.set(x.sku, b);
+    }
+    const semua = [...per.values()];
+    const kata = f.cari.toLowerCase().split(/\s+/).filter(Boolean);
+    const utuh = padat(f.cari);
+    const cocok = (b) => !utuh || [b.nama, b.sku, b.barcode, b.merk, b.kategori].some((v) => padat(v).includes(utuh))
+      || kata.every((w) => [b.nama, b.sku, b.barcode, b.merk, b.kategori].join(' ').toLowerCase().includes(w));
+    const rows = semua.filter((b) => cocok(b) && (f.saring !== 'cek' || Object.values(b.q).some(perluCek)))
+      .sort((a, b) => (f.urut === 'nama' ? 0 : (a.total - b.total) * (f.urut === 'sedikit' ? 1 : -1)) || String(a.nama).localeCompare(String(b.nama), 'id') || String(a.sku).localeCompare(String(b.sku)));
+    const tk = f.toko ? ringkas.find((t) => t.kode === f.toko) : null;
+    $('#shJudul', el).textContent = tk ? `Barang di Gudang Shopee ${tk.kode} ${tk.nama}` : 'Barang di Gudang Shopee semua toko';
+    $('#shSub', el).innerHTML = `${num(rows.length)} barang · total ${num(rows.reduce((n, b) => n + b.total, 0))} Biji${tk ? ` · data per ${jamData(tk)}` : ''}`;
+    $('#shDaftar', el).innerHTML = rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>SKU</th><th>Barang</th><th>Merk</th>
+        ${kolom.map((t) => `<th class="num" title="${esc(t.nama)}">${esc(f.toko ? 'Stok Shopee' : t.kode)}</th>`).join('')}${f.toko ? '' : '<th class="num">Total</th>'}</tr></thead><tbody>
+      ${rows.map((b) => `<tr data-sku="${esc(b.sku)}"><td class="mono">${esc(b.sku)}</td><td>${esc(b.nama)}${b.barcode ? `<div class="muted small mono">${esc(b.barcode)}</div>` : ''}</td><td>${esc(b.merk)}</td>
+        ${kolom.map((t) => `<td class="num">${sel(b.q[t.kode])}</td>`).join('')}${f.toko ? '' : `<td class="num"><b>${num(b.total)}</b></td>`}</tr>`).join('')}</tbody></table></div>
+      <p class="muted small" style="margin:10px 4px 0">Kuning = stok di bawah ${SHOPEE.cekDiBawah}: pastikan barangnya masih ada dan layak dijual. Merah = stok minus di toko.</p>`
+      : `<div class="kosong">${semua.length ? 'Tidak ada barang yang cocok.' : tk ? `Tidak ada stok di Gudang Shopee ${esc(tk.nama)}.` : 'Belum ada stok di Gudang Shopee.'}</div>`;
+    el._shUnduh = () => unduhXlsxAoa(`Stok_Shopee_${f.toko || 'semua_toko'}_${hariIni()}.xlsx`, [['Stok Shopee', [
+      ['SKU', 'Nama barang', 'Merk', 'Kategori', 'Barcode', ...kolom.map((t) => `${t.kode} ${t.nama}`), ...(f.toko ? [] : ['Total'])],
+      ...rows.map((b) => [b.sku, b.nama, b.merk, b.kategori, b.barcode, ...kolom.map((t) => b.q[t.kode] ?? 0), ...(f.toko ? [] : [b.total])])]],
+    ['Data per', [['Toko', 'Nama', 'Barang', 'Total (Biji)', 'Data per (WIB)'], ...ringkas.map((t) => [t.kode, t.nama, t.barang, t.total,
+      t.per_waktu ? new Date(new Date(t.per_waktu).getTime() + 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : 'belum ada data'])]]]);
+  }
+
+  async function muat(diam) {
+    try {
+      const d = await rpc('stok_shopee');
+      if (ini !== rute) return;
+      data = d;
+      $('#shDimuat', el).textContent = `Dimuat ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })}`;
+      tampil();
+    } catch (e) {
+      if (ini !== rute) return;
+      // Data lama tidak dibiarkan tampak seperti data terbaru
+      $('#shDimuat', el).textContent = '';
+      $('#shPeringatan', el).innerHTML = `<div class="alert bad" style="margin-bottom:14px">Stok Shopee belum bisa ${data ? 'diperbarui' : 'dimuat'}: ${esc(pesanError(e))}</div>`;
+      if (!data) { $('#shToko', el).innerHTML = '<div class="kosong">Belum bisa dimuat.</div>'; $('#shDaftar', el).innerHTML = '<div class="kosong">Belum bisa dimuat.</div>'; }
+      if (!diam) toast(pesanError(e), 'bad');
+    }
+  }
+  const pilih = (kode) => { f.toko = f.toko === kode ? '' : kode; tampil(); };
+  $('#shToko', el).addEventListener('click', (e) => { const tr = e.target.closest('tr[data-toko]'); if (tr) pilih(tr.dataset.toko); });
+  $('#shToko', el).addEventListener('keydown', (e) => { const tr = e.target.closest('tr[data-toko]'); if (tr && e.key === 'Enter') pilih(tr.dataset.toko); });
+  $('#shPilihToko', el).addEventListener('change', (e) => { f.toko = e.target.value; tampil(); });
+  $('#shCari', el).addEventListener('input', (e) => { f.cari = e.target.value; tampil(); });
+  $('#shSaring', el).addEventListener('change', (e) => { f.saring = e.target.value; tampil(); });
+  $('#shUrut', el).addEventListener('change', (e) => { f.urut = e.target.value; tampil(); });
+  $('#shUnduh', el).addEventListener('click', () => (el._shUnduh ? el._shUnduh() : toast('Tunggu data selesai dimuat.')));
+  $('#shMuat', el).addEventListener('click', (e) => sibuk(e.currentTarget, () => muat()));
+  if (bolehTarik) {
+    $('#shTarik', el).addEventListener('click', (e) => tarikData(isKantor() ? f.toko || null : S.profil.kode_toko, () => muat(true), e.currentTarget));
+  }
+  // Diperbarui sendiri selama halaman ini terbuka
+  const t = setInterval(() => { if (ini !== rute || !el.isConnected) { clearInterval(t); return; } if (!document.hidden) muat(true); }, SHOPEE.segarMs);
+  await muat(true);
+}
+
+const RENDER = { ringkasan: hRingkasan, penjualan: hPenjualan, pesanan: hPesanan, stok: hStok, shopee: hShopee, penyesuaian: hPenyesuaian, laporan: hLaporan, keuangan: hKeuangan, kiriman: hSjRetur, pembelian: hPembelian, barang: hBarang, toko: hToko, pengguna: hPengguna, asisten: hAsisten };
 
 function tampilLogin(pesan = '') {
   $('#root').innerHTML = `<div class="login"><div class="card"><div class="brand" style="padding:0"><div class="brand-mark">MB</div><div><div class="brand-name">Mother Base</div><div class="brand-sub">Pusat data kantor</div></div></div>
@@ -5126,7 +5248,8 @@ async function route() {
   if (id === 'pembatalan') { S.tabPenjualan = 'batal'; id = 'penjualan'; }
   if (id === 'retur') { S.tabKiriman = 'toko'; id = 'kiriman'; } // menu Retur Barang sudah digabung ke Surat Jalan & Retur // menu Pembatalan Nota sudah ada di Penjualan → Pembatalan
   // Halaman yang tidak boleh dibuka (mis. Ringkasan untuk gudang / admin kantor) → Stok & Barang bila boleh, selain itu menu pertama
-  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find((x) => x.id === 'stok' && boleh(x) && tanpaMenu().length) || HALAMAN.find(boleh) || HALAMAN[0];
+  const h = HALAMAN.find((x) => x.id === id && boleh(x)) || HALAMAN.find((x) => x.id === 'stok' && boleh(x) && tanpaMenu().length)
+    || (isAR() && HALAMAN.find((x) => x.id === 'keuangan')) || HALAMAN.find(boleh) || HALAMAN[0];
   $$('.nav a').forEach((a) => a.classList.toggle('aktif', a.dataset.h === h.id));
   document.title = `${h.judul} · Mother Base`;
   const el = $('#isi');
